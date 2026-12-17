@@ -60,73 +60,87 @@ public class NotificationDispatcherService {
     @KafkaListener(topics = {KafkaTopics.BUDGET_ALERTS, KafkaTopics.REMINDERS}, groupId = "notification-group")
     @Transactional
     public void onAlertOrReminder(String payload, @Header(KafkaHeaders.RECEIVED_TOPIC) String topic) {
+        JsonNode root = readPayload(payload, topic);
+        String eventId = root.path("eventId").asText("");
+        String eventType = root.path("eventType").asText("");
+        if (eventId.isBlank() || eventType.isBlank()) {
+            throw new IllegalArgumentException("Event on topic " + topic + " is missing eventId or eventType");
+        }
+        if (notificationRepository.existsByEventId(eventId)) {
+            log.debug("Duplicate notification skipped eventId={}", eventId);
+            return;
+        }
+
+        String userId;
+        String title;
+        String message;
+        boolean pushTelegram = true;
+
+        switch (eventType) {
+            case "BudgetRiskDetected" -> {
+                BudgetRiskDetectedEvent ev = convert(root, BudgetRiskDetectedEvent.class);
+                userId = ev.userId();
+                title = "Бюджет · " + categoryRu(ev.category());
+                message = ev.message();
+            }
+            case "SubscriptionDetected" -> {
+                SubscriptionDetectedEvent ev = convert(root, SubscriptionDetectedEvent.class);
+                userId = ev.userId();
+                title = "Подписка · " + ev.merchant();
+                message = ev.message();
+            }
+            case "DebtUpdated" -> {
+                DebtUpdatedEvent ev = convert(root, DebtUpdatedEvent.class);
+                userId = ev.userId();
+                title = "SETTLED".equalsIgnoreCase(ev.status())
+                        ? "Долг погашен · " + ev.friendName()
+                        : "Долг · " + ev.friendName();
+                message = ev.message();
+                if (message != null && message.startsWith("Долг обновлён:")) {
+                    pushTelegram = false;
+                }
+            }
+            default -> {
+                log.warn("Unknown eventType={} on topic={}", eventType, topic);
+                return;
+            }
+        }
+
+        String deliveryStatus = pushTelegram
+                ? sendTelegramIfConfigured(userId, title, message)
+                : "LOGGED_LOCAL";
+
+        Notification notification = new Notification();
+        notification.setEventId(eventId);
+        notification.setUserId(userId);
+        notification.setEventType(eventType);
+        notification.setTopic(topic);
+        notification.setTitle(title);
+        notification.setMessage(message);
+        notification.setDeliveryStatus(deliveryStatus);
+        notification.setCreatedAt(Instant.now());
+        notificationRepository.save(notification);
+
+        log.info("Saved notification eventType={} topic={} status={} title=\"{}\"",
+                eventType, topic, deliveryStatus, title);
+    }
+
+    private JsonNode readPayload(String payload, String topic) {
+        if (payload == null || payload.isBlank()) {
+            throw new IllegalArgumentException("Empty event payload on topic " + topic);
+        }
         try {
-            JsonNode root = objectMapper.readTree(payload);
-            String eventId = root.path("eventId").asText("");
-            String eventType = root.path("eventType").asText("");
-            if (eventId.isBlank() || eventType.isBlank()) {
-                log.warn("Ignoring malformed event without eventId/eventType on topic={}", topic);
-                return;
-            }
-            if (notificationRepository.existsByEventId(eventId)) {
-                log.debug("Duplicate notification skipped eventId={}", eventId);
-                return;
-            }
-
-            String userId;
-            String title;
-            String message;
-            boolean pushTelegram = true;
-
-            switch (eventType) {
-                case "BudgetRiskDetected" -> {
-                    BudgetRiskDetectedEvent ev = objectMapper.treeToValue(root, BudgetRiskDetectedEvent.class);
-                    userId = ev.userId();
-                    title = "Бюджет · " + categoryRu(ev.category());
-                    message = ev.message();
-                }
-                case "SubscriptionDetected" -> {
-                    SubscriptionDetectedEvent ev = objectMapper.treeToValue(root, SubscriptionDetectedEvent.class);
-                    userId = ev.userId();
-                    title = "Подписка · " + ev.merchant();
-                    message = ev.message();
-                }
-                case "DebtUpdated" -> {
-                    DebtUpdatedEvent ev = objectMapper.treeToValue(root, DebtUpdatedEvent.class);
-                    userId = ev.userId();
-                    title = "SETTLED".equalsIgnoreCase(ev.status())
-                            ? "Долг погашен · " + ev.friendName()
-                            : "Долг · " + ev.friendName();
-                    message = ev.message();
-                    if (message != null && message.startsWith("Долг обновлён:")) {
-                        pushTelegram = false;
-                    }
-                }
-                default -> {
-                    log.warn("Unknown eventType={} on topic={}", eventType, topic);
-                    return;
-                }
-            }
-
-            String deliveryStatus = pushTelegram
-                    ? sendTelegramIfConfigured(userId, title, message)
-                    : "LOGGED_LOCAL";
-
-            Notification notification = new Notification();
-            notification.setEventId(eventId);
-            notification.setUserId(userId);
-            notification.setEventType(eventType);
-            notification.setTopic(topic);
-            notification.setTitle(title);
-            notification.setMessage(message);
-            notification.setDeliveryStatus(deliveryStatus);
-            notification.setCreatedAt(Instant.now());
-            notificationRepository.save(notification);
-
-            log.info("Saved notification eventType={} topic={} status={} title=\"{}\"",
-                    eventType, topic, deliveryStatus, title);
+            return objectMapper.readTree(payload);
         } catch (Exception ex) {
-            log.error("Failed to handle notification on topic={}: {}", topic, ex.getMessage());
+            throw new IllegalArgumentException("Invalid event JSON on topic " + topic + ": " + ex.getMessage(), ex);
+        }
+    }
+
+    private <T> T convert(JsonNode root, Class<T> type) {
+        try {
+            return objectMapper.treeToValue(root, type);
+        } catch (Exception ex) {
+            throw new IllegalStateException("Cannot deserialize " + type.getSimpleName() + ": " + ex.getMessage(), ex);
         }
     }
 

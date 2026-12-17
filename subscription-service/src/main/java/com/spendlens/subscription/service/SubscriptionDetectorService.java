@@ -8,7 +8,6 @@ import com.spendlens.events.KafkaTopics;
 import com.spendlens.events.SubscriptionDetectedEvent;
 import com.spendlens.subscription.dto.UpdateSubscriptionRequest;
 import com.spendlens.subscription.entity.ExpenseOccurrence;
-import com.spendlens.subscription.entity.ProcessedEvent;
 import com.spendlens.subscription.entity.Subscription;
 import com.spendlens.subscription.repository.ExpenseOccurrenceRepository;
 import com.spendlens.subscription.repository.ProcessedEventRepository;
@@ -64,38 +63,24 @@ public class SubscriptionDetectorService {
     @KafkaListener(topics = KafkaTopics.EXPENSES, groupId = "subscription-group")
     @Transactional
     public void onExpenseRecorded(String payload) {
-        JsonNode root;
-        try {
-            root = objectMapper.readTree(payload);
-        } catch (Exception ex) {
-            log.error("Failed to parse expense event payload: {}", ex.getMessage());
-            return;
-        }
+        JsonNode root = readPayload(payload);
 
         String eventType = root.path("eventType").asText("ExpenseRecorded");
         if ("ExpenseDeleted".equals(eventType)) {
-            try {
-                ExpenseDeletedEvent deleted = objectMapper.treeToValue(root, ExpenseDeletedEvent.class);
-                handleExpenseDeleted(deleted);
-            } catch (Exception ex) {
-                log.error("Failed to deserialize ExpenseDeletedEvent: {}", ex.getMessage());
-            }
+            handleExpenseDeleted(convert(root, ExpenseDeletedEvent.class));
             return;
         }
 
-        ExpenseRecordedEvent event;
-        try {
-            event = objectMapper.treeToValue(root, ExpenseRecordedEvent.class);
-        } catch (Exception ex) {
-            log.error("Failed to deserialize ExpenseRecordedEvent: {}", ex.getMessage());
-            return;
+        ExpenseRecordedEvent event = convert(root, ExpenseRecordedEvent.class);
+        if (event.eventId() == null || event.eventId().isBlank() || event.userId() == null
+                || event.amount() == null || event.merchant() == null) {
+            throw new IllegalArgumentException("ExpenseRecorded event is missing eventId, userId, amount or merchant");
         }
 
-        if (processedEventRepository.existsById(event.eventId())) {
+        if (processedEventRepository.insertIfAbsent(event.eventId(), Instant.now()) == 0) {
             log.debug("Skipping duplicate eventId={}", event.eventId());
             return;
         }
-        processedEventRepository.save(new ProcessedEvent(event.eventId(), Instant.now()));
 
         String normalizedMerchant = event.merchant().trim().toLowerCase(Locale.ROOT);
 
@@ -162,11 +147,13 @@ public class SubscriptionDetectorService {
     }
 
     private void handleExpenseDeleted(ExpenseDeletedEvent event) {
-        if (processedEventRepository.existsById(event.eventId())) {
+        if (event.eventId() == null || event.eventId().isBlank()) {
+            throw new IllegalArgumentException("ExpenseDeleted event is missing eventId");
+        }
+        if (processedEventRepository.insertIfAbsent(event.eventId(), Instant.now()) == 0) {
             log.debug("Skipping duplicate deleted eventId={}", event.eventId());
             return;
         }
-        processedEventRepository.save(new ProcessedEvent(event.eventId(), Instant.now()));
 
         if (event.merchant() == null || event.merchant().isBlank()) {
             return;
@@ -196,6 +183,25 @@ public class SubscriptionDetectorService {
                                 event.userId(), event.merchant(), remainingCount);
                     }
                 });
+    }
+
+    private JsonNode readPayload(String payload) {
+        if (payload == null || payload.isBlank()) {
+            throw new IllegalArgumentException("Empty expense event payload");
+        }
+        try {
+            return objectMapper.readTree(payload);
+        } catch (Exception ex) {
+            throw new IllegalArgumentException("Invalid expense event JSON: " + ex.getMessage(), ex);
+        }
+    }
+
+    private <T> T convert(JsonNode root, Class<T> type) {
+        try {
+            return objectMapper.treeToValue(root, type);
+        } catch (Exception ex) {
+            throw new IllegalStateException("Cannot deserialize " + type.getSimpleName() + ": " + ex.getMessage(), ex);
+        }
     }
 
     private boolean isWithinTenPercent(BigDecimal a, BigDecimal b) {
