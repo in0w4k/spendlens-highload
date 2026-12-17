@@ -1,20 +1,21 @@
 package com.spendlens.budget.service;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.spendlens.events.BudgetRiskDetectedEvent;
-import com.spendlens.events.ExpenseDeletedEvent;
-import com.spendlens.events.ExpenseRecordedEvent;
-import com.spendlens.events.KafkaTopics;
 import com.spendlens.budget.dto.UpdateBudgetRequest;
 import com.spendlens.budget.entity.Budget;
-import com.spendlens.budget.entity.ProcessedEvent;
 import com.spendlens.budget.entity.SpendingStat;
 import com.spendlens.budget.repository.BudgetRepository;
 import com.spendlens.budget.repository.ProcessedEventRepository;
 import com.spendlens.budget.repository.SpendingStatRepository;
+import com.spendlens.events.BudgetRiskDetectedEvent;
+import com.spendlens.events.ExpenseDeletedEvent;
+import com.spendlens.events.ExpenseRecordedEvent;
+import com.spendlens.events.KafkaTopics;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Service;
@@ -22,6 +23,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.YearMonth;
@@ -34,6 +36,8 @@ import java.util.UUID;
 public class BudgetAnalyzerService {
 
     private static final Logger log = LoggerFactory.getLogger(BudgetAnalyzerService.class);
+    private static final Duration STATS_CACHE_TTL = Duration.ofSeconds(60);
+    private static final String STATS_CACHE_PREFIX = "budget:stats:";
 
     private static final Map<String, BigDecimal> DEFAULT_LIMITS = Map.of(
             "FOOD", new BigDecimal("60000.00"),
@@ -52,10 +56,12 @@ public class BudgetAnalyzerService {
             "SHOPPING", "Покупки",
             "OTHER", "Другое"
     );
+
     private final BudgetRepository budgetRepository;
     private final SpendingStatRepository statRepository;
     private final ProcessedEventRepository processedEventRepository;
     private final KafkaTemplate<String, String> kafkaTemplate;
+    private final StringRedisTemplate redisTemplate;
     private final ObjectMapper objectMapper;
 
     public BudgetAnalyzerService(
@@ -63,13 +69,18 @@ public class BudgetAnalyzerService {
             SpendingStatRepository statRepository,
             ProcessedEventRepository processedEventRepository,
             KafkaTemplate<String, String> kafkaTemplate,
+            StringRedisTemplate redisTemplate,
             ObjectMapper objectMapper
     ) {
         this.budgetRepository = budgetRepository;
         this.statRepository = statRepository;
         this.processedEventRepository = processedEventRepository;
         this.kafkaTemplate = kafkaTemplate;
+        this.redisTemplate = redisTemplate;
         this.objectMapper = objectMapper;
+    }
+
+    public record CachedStats(List<SpendingStat> stats, boolean cacheHit) {
     }
 
     @KafkaListener(topics = KafkaTopics.EXPENSES, groupId = "budget-group")
@@ -79,18 +90,18 @@ public class BudgetAnalyzerService {
         try {
             root = objectMapper.readTree(payload);
         } catch (Exception ex) {
-            log.error("Failed to parse expense event payload: {}", ex.getMessage());
-            return;
+            throw new IllegalArgumentException("Invalid JSON payload in expenses topic", ex);
         }
 
         String eventType = root.path("eventType").asText("ExpenseRecorded");
         if ("ExpenseDeleted".equals(eventType)) {
+            ExpenseDeletedEvent deleted;
             try {
-                ExpenseDeletedEvent deleted = objectMapper.treeToValue(root, ExpenseDeletedEvent.class);
-                handleExpenseDeleted(deleted);
+                deleted = objectMapper.treeToValue(root, ExpenseDeletedEvent.class);
             } catch (Exception ex) {
-                log.error("Failed to deserialize ExpenseDeletedEvent: {}", ex.getMessage());
+                throw new IllegalArgumentException("Failed to deserialize ExpenseDeletedEvent", ex);
             }
+            handleExpenseDeleted(deleted);
             return;
         }
 
@@ -98,15 +109,16 @@ public class BudgetAnalyzerService {
         try {
             event = objectMapper.treeToValue(root, ExpenseRecordedEvent.class);
         } catch (Exception ex) {
-            log.error("Failed to deserialize ExpenseRecordedEvent: {}", ex.getMessage());
-            return;
+            throw new IllegalArgumentException("Failed to deserialize ExpenseRecordedEvent", ex);
         }
 
-        if (processedEventRepository.existsById(event.eventId())) {
+        if (event.eventId() == null || event.eventId().isBlank()) {
+            throw new IllegalArgumentException("Missing eventId in ExpenseRecordedEvent");
+        }
+        if (processedEventRepository.insertIfAbsent(event.eventId(), Instant.now()) == 0) {
             log.debug("Skipping duplicate eventId={}", event.eventId());
             return;
         }
-        processedEventRepository.save(new ProcessedEvent(event.eventId(), Instant.now()));
 
         int participants = 1 + (event.sharedWith() == null ? 0 : event.sharedWith().size());
         BigDecimal personalShare = (event.personalShare() != null && event.personalShare().compareTo(BigDecimal.ZERO) > 0)
@@ -146,6 +158,7 @@ public class BudgetAnalyzerService {
         stat.setEstimatedDaysLeft(estimatedDaysLeft);
         stat.setUpdatedAt(Instant.now());
         statRepository.save(stat);
+        evictStatsCache(event.userId());
 
         log.info("Updated budget stats userId={} category={} personalShare={} totalSpent={}/{} (participants={})",
                 event.userId(), event.category(), personalShare, newTotal, budget.getMonthlyLimit(), participants);
@@ -175,11 +188,13 @@ public class BudgetAnalyzerService {
     }
 
     private void handleExpenseDeleted(ExpenseDeletedEvent event) {
-        if (processedEventRepository.existsById(event.eventId())) {
+        if (event.eventId() == null || event.eventId().isBlank()) {
+            throw new IllegalArgumentException("Missing eventId in ExpenseDeletedEvent");
+        }
+        if (processedEventRepository.insertIfAbsent(event.eventId(), Instant.now()) == 0) {
             log.debug("Skipping duplicate deleted eventId={}", event.eventId());
             return;
         }
-        processedEventRepository.save(new ProcessedEvent(event.eventId(), Instant.now()));
 
         BigDecimal shareToSubtract = (event.personalShare() != null && event.personalShare().compareTo(BigDecimal.ZERO) > 0)
                 ? event.personalShare()
@@ -203,6 +218,7 @@ public class BudgetAnalyzerService {
         int newCount = Math.max(0, stat.getTxCount() - 1);
         if (newCount <= 0 || newTotal.compareTo(BigDecimal.ZERO) <= 0) {
             statRepository.delete(stat);
+            evictStatsCache(event.userId());
             log.info("Saga rollback removed SpendingStat userId={} category={}", event.userId(), event.category());
             return;
         }
@@ -227,8 +243,41 @@ public class BudgetAnalyzerService {
         stat.setEstimatedDaysLeft(estimatedDaysLeft);
         stat.setUpdatedAt(Instant.now());
         statRepository.save(stat);
+        evictStatsCache(event.userId());
         log.info("Saga rollback updated SpendingStat userId={} category={} newTotal={} txCount={}",
                 event.userId(), event.category(), newTotal, newCount);
+    }
+
+    public CachedStats getStatsWithCache(String userId) {
+        String key = STATS_CACHE_PREFIX + userId;
+        try {
+            String cachedJson = redisTemplate.opsForValue().get(key);
+            if (cachedJson != null && !cachedJson.isBlank()) {
+                List<SpendingStat> cached = objectMapper.readValue(cachedJson, new TypeReference<>() {});
+                return new CachedStats(cached, true);
+            }
+        } catch (Exception ex) {
+            log.warn("Redis read failed for key={}: {}", key, ex.getMessage());
+        }
+
+        List<SpendingStat> fresh = statRepository.findByUserId(userId);
+        try {
+            redisTemplate.opsForValue().set(key, objectMapper.writeValueAsString(fresh), STATS_CACHE_TTL);
+        } catch (Exception ex) {
+            log.warn("Redis write failed for key={}: {}", key, ex.getMessage());
+        }
+        return new CachedStats(fresh, false);
+    }
+
+    private void evictStatsCache(String userId) {
+        if (userId == null || userId.isBlank()) {
+            return;
+        }
+        try {
+            redisTemplate.delete(STATS_CACHE_PREFIX + userId);
+        } catch (Exception ex) {
+            log.warn("Redis evict failed for userId={}: {}", userId, ex.getMessage());
+        }
     }
 
     private String formatRiskMessage(
