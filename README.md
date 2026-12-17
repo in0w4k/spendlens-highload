@@ -6,56 +6,6 @@ Event-driven personal finance platform: expense capture, budget tracking, recurr
 
 ![SpendLens architecture](docs/architecture.png)
 
-```mermaid
-flowchart TB
-    client([Web UI / Telegram Mini App]) --> nginx[Nginx :3000<br/>API gateway + round-robin LB]
-
-    subgraph svc [Spring Boot services]
-        direction LR
-        expense[expense-service :8081]
-        b1[budget-service-1 :8082]
-        b2[budget-service-2 :8086]
-        sub[subscription-service :8083]
-        debt[debt-service :8084]
-        notif[notification-service :8085]
-    end
-
-    nginx --> expense & sub & debt & notif
-    nginx -->|budget_backend| b1 & b2
-
-    subgraph kafka [Kafka KRaft x3 · RF=3 · min ISR=2]
-        direction LR
-        T1{{expenses}}
-        T2{{budget-alerts}}
-        T3{{reminders}}
-        DLT{{expenses.DLT / budget-alerts.DLT / reminders.DLT}}
-    end
-
-    expense -->|outbox relay, acks=all| T1
-    T1 --> b1 & b2 & sub & debt
-    b1 & b2 --> T2
-    sub & debt --> T3
-    T2 & T3 --> notif
-    T1 & T2 & T3 -.->|after 3 retries| DLT
-
-    subgraph data [Storage]
-        direction LR
-        edb[(expense_db :5438<br/>monthly partitions)]
-        bdb[(budget_db :5434)]
-        redis[(Redis 7 :6379)]
-        sdb[(subscription_db :5435)]
-        ddb[(debt_db :5436)]
-        ndb[(notification_db :5437)]
-    end
-
-    expense --- edb
-    b1 & b2 --- bdb
-    b1 & b2 --- redis
-    sub --- sdb
-    debt --- ddb
-    notif --- ndb
-```
-
 ## Topology
 
 | Component | Container | Host port | Notes |
