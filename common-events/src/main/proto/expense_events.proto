@@ -1,0 +1,22 @@
+syntax = "proto3";
+
+package spendlens.events.v1;
+
+message ExpenseRecord {
+  int32 schema_version = 1;
+  int64 id = 2;
+  string user_id = 3;
+  string amount = 4;
+  string currency = 5;
+  string category = 6;
+  string merchant = 7;
+  string description = 8;
+  string personal_share = 9;
+  int64 created_at_epoch_ms = 10;
+}
+
+message ExpenseBatch {
+  int32 schema_version = 1;
+  string user_id = 2;
+  repeated ExpenseRecord items = 3;
+}

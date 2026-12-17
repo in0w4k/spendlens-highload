@@ -22,6 +22,31 @@ public record ExpenseRecordedEvent(
         BigDecimal personalShare,
         Map<String, BigDecimal> debtorShares,
         Integer billingDay,
-        Instant occurredAt
+        Instant occurredAt,
+        Integer schemaVersion
 ) {
+    public ExpenseRecordedEvent {
+        if (schemaVersion == null) {
+            schemaVersion = 1;
+        }
+    }
+
+    public ExpenseRecordedEvent(
+            String eventId,
+            String eventType,
+            Long expenseId,
+            String userId,
+            BigDecimal amount,
+            String currency,
+            String category,
+            String merchant,
+            String description,
+            List<String> sharedWith,
+            BigDecimal personalShare,
+            Map<String, BigDecimal> debtorShares,
+            Integer billingDay,
+            Instant occurredAt
+    ) {
+        this(eventId, eventType, expenseId, userId, amount, currency, category, merchant, description, sharedWith, personalShare, debtorShares, billingDay, occurredAt, 1);
+    }
 }
