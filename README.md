@@ -147,7 +147,95 @@ The script uses only the Python 3 standard library and `docker exec` for `psql`.
 Output of `python benchmarks/run_benchmarks.py --chaos`:
 
 ```text
-BENCHMARK_OUTPUT_PLACEHOLDER
+SpendLens benchmarks against http://localhost:3000 at 2026-12-17 18:09:45
+
+========================================================================
+1. Seed 50,000 rows into expense-db (partitioned by month)
+========================================================================
+Seeded in 6.00s. Rows per partition:
+  expenses_2026_10       19,873
+  expenses_2026_11       19,230
+  expenses_2026_12       10,897
+
+========================================================================
+2. Partition pruning + index scan: EXPLAIN (ANALYZE, BUFFERS)
+========================================================================
+SELECT id, amount, merchant, created_at FROM expenses
+WHERE user_id = 'bench-user' AND category = 'FOOD'
+  AND created_at >= '2026-12-01 00:00:00+00' AND created_at < '2027-01-01 00:00:00+00'
+ORDER BY created_at DESC
+
+  Sort  (cost=251.43..251.73 rows=121 width=30) (actual time=3.232..3.256 rows=258 loops=1)
+    Sort Key: expenses.created_at DESC
+    Sort Method: quicksort  Memory: 40kB
+    Buffers: shared hit=324
+    ->  Bitmap Heap Scan on expenses_2026_12 expenses  (cost=10.13..247.25 rows=121 width=30) (actual time=1.892..3.001 rows=258 loops=1)
+          Recheck Cond: (((user_id)::text = 'bench-user'::text) AND ((category)::text = 'FOOD'::text) AND (created_at >= '2026-12-01 00:00:00+00'::timestamp with time zone) AND (created_at < '2027-01-01 00:00:00+00'::timestamp with time zone))
+          Heap Blocks: exact=317
+          Buffers: shared hit=321
+          ->  Bitmap Index Scan on expenses_2026_12_user_id_category_created_at_idx  (cost=0.00..10.10 rows=121 width=0) (actual time=0.381..0.381 rows=514 loops=1)
+                Index Cond: (((user_id)::text = 'bench-user'::text) AND ((category)::text = 'FOOD'::text) AND (created_at >= '2026-12-01 00:00:00+00'::timestamp with time zone) AND (created_at < '2027-01-01 00:00:00+00'::timestamp with time zone))
+                Buffers: shared hit=4
+  Planning:
+    Buffers: shared hit=318
+  Planning Time: 15.650 ms
+  Execution Time: 3.824 ms
+
+Partitions scanned : expenses_2026_12
+Execution time     : 3.824 ms
+RESULT             : PASS (expected only expenses_2026_12 and < 10 ms)
+
+========================================================================
+3. Concurrency: 10 parallel repayments on one debt (lost update protection)
+========================================================================
+Created debt bench-user -> FriendTest-33e25e: 10000.00 KZT (HTTP 201)
+10 x POST /api/v1/repayments (1000.00 each) in 319 ms, statuses: [201, 201, 201, 201, 201, 201, 201, 201, 201, 201]
+remainingBalance = 0.00, totalRepaid = 10000.00, status = SETTLED, version = 10
+RESULT: PASS (expected remainingBalance 0.00 and totalRepaid 10000.00)
+
+========================================================================
+4. HTTP idempotency: 5 identical POST /api/v1/expenses with one Idempotency-Key
+========================================================================
+  request 1: HTTP 201, X-Idempotency-Replayed=false, id=100003, 240.2 ms
+  request 2: HTTP 200, X-Idempotency-Replayed=true, id=100003, 29.3 ms
+  request 3: HTTP 200, X-Idempotency-Replayed=true, id=100003, 30.1 ms
+  request 4: HTTP 200, X-Idempotency-Replayed=true, id=100003, 28.5 ms
+  request 5: HTTP 200, X-Idempotency-Replayed=true, id=100003, 24.8 ms
+Distinct ids: 1, rows in DB for that id: 1, replayed responses: 4/4
+RESULT: PASS
+
+========================================================================
+5. Redis cache + Nginx load balancing: 20 x GET /api/v1/budgets/bench-user/stats
+========================================================================
+MISS:  1 requests, avg latency 1108.07 ms
+HIT : 19 requests, avg latency   30.56 ms
+Cache speed-up: 36.3x
+Distribution by X-Instance-Id: budget-1=10, budget-2=10
+RESULT: PASS (expected HITs and traffic on both budget-1 and budget-2)
+
+========================================================================
+6. Encoding: JSON vs Protobuf
+========================================================================
+Records             : 1,000
+JSON bytes          : 253,933
+Protobuf bytes      : 80,618
+Saved               : 173,315 bytes (68.2% smaller)
+JSON serialize      : 60.88 ms
+Protobuf serialize  : 122.17 ms
+RESULT: PASS
+
+========================================================================
+7. Chaos: stop kafka-2, keep writing with 2 of 3 KRaft brokers
+========================================================================
+docker stop spendlens-kafka-2 -> ok
+POST /api/v1/expenses with 1 broker down -> HTTP 201 in 61 ms
+budget-db processed_events: received after 0.40s
+debt-db   processed_events: received after 0.68s
+debt-service created ChaosFriend-68823d: remainingBalance=1500.0
+RESULT: PASS
+docker start spendlens-kafka-2 -> ok
+
+Report saved to benchmarks/last_run.txt
 ```
 
 ## Stop / reset

@@ -908,7 +908,7 @@
               <td>${Number(c.sharePercent || 0).toFixed(1)}%</td>
             </tr>`).join('')}
         </table>`;
-      const days = (a.dailyTrend || []).slice(-10);
+      const days = (a.dailyTrend || []).slice(0, 10);
       if (days.length) {
         trend = `
           <div class="sys-section">

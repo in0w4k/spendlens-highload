@@ -10,3 +10,4 @@ target/
 Thumbs.db
 __pycache__/
 .venv/
+benchmarks/last_run.txt

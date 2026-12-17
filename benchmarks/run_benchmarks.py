@@ -128,7 +128,7 @@ ORDER BY created_at DESC
     plan = psql(EXPENSE_DB, "EXPLAIN (ANALYZE, BUFFERS) " + query + ";")
     for line in plan.splitlines():
         out("  " + line)
-    scanned = sorted(set(re.findall(r"\bon (expenses_\w+)", plan)))
+    scanned = sorted(set(re.findall(r"\bon (expenses_(?:\d{4}_\d{2}|default))\b", plan)))
     exec_ms = None
     for line in plan.splitlines():
         if "Execution Time" in line:
