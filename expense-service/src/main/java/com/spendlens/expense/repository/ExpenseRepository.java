@@ -8,4 +8,6 @@ import java.util.List;
 public interface ExpenseRepository extends JpaRepository<Expense, Long> {
 
     List<Expense> findByUserIdOrderByCreatedAtDesc(String userId);
+
+    List<Expense> findTop1000ByUserIdOrderByCreatedAtDesc(String userId);
 }

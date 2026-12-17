@@ -1,8 +1,13 @@
 package com.spendlens.expense.entity;
 
 import jakarta.persistence.*;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
+
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 @Entity
 @Table(name = "expenses")
@@ -39,8 +44,9 @@ public class Expense {
     @Column(precision = 14, scale = 2)
     private BigDecimal personalShare;
 
-    @Column(length = 1024)
-    private String debtorSharesJson;
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "debtor_shares", columnDefinition = "jsonb", nullable = false)
+    private Map<String, BigDecimal> debtorShares = new LinkedHashMap<>();
 
     @Column(nullable = false)
     private Instant createdAt;
@@ -125,12 +131,12 @@ public class Expense {
         this.personalShare = personalShare;
     }
 
-    public String getDebtorSharesJson() {
-        return debtorSharesJson;
+    public Map<String, BigDecimal> getDebtorShares() {
+        return debtorShares;
     }
 
-    public void setDebtorSharesJson(String debtorSharesJson) {
-        this.debtorSharesJson = debtorSharesJson;
+    public void setDebtorShares(Map<String, BigDecimal> debtorShares) {
+        this.debtorShares = debtorShares == null ? new LinkedHashMap<>() : new LinkedHashMap<>(debtorShares);
     }
 
     public Instant getCreatedAt() {

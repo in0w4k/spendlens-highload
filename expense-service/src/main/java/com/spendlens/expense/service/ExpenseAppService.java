@@ -1,19 +1,22 @@
 package com.spendlens.expense.service;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.spendlens.events.ExpenseDeletedEvent;
 import com.spendlens.events.ExpenseRecordedEvent;
 import com.spendlens.events.KafkaTopics;
 import com.spendlens.expense.dto.CreateExpenseRequest;
 import com.spendlens.expense.dto.ExpenseResponse;
+import com.spendlens.expense.dto.IdempotentExpenseResult;
 import com.spendlens.expense.dto.ParsedInput;
 import com.spendlens.expense.entity.Expense;
+import com.spendlens.expense.entity.IdempotencyKey;
+import com.spendlens.expense.entity.OutboxEvent;
 import com.spendlens.expense.repository.ExpenseRepository;
+import com.spendlens.expense.repository.IdempotencyKeyRepository;
+import com.spendlens.expense.repository.OutboxEventRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -33,23 +36,56 @@ public class ExpenseAppService {
     private static final Logger log = LoggerFactory.getLogger(ExpenseAppService.class);
 
     private final ExpenseRepository expenseRepository;
+    private final OutboxEventRepository outboxEventRepository;
+    private final IdempotencyKeyRepository idempotencyKeyRepository;
     private final ExpenseTextParser textParser;
     private final GroqExpenseParser groqParser;
-    private final KafkaTemplate<String, String> kafkaTemplate;
     private final ObjectMapper objectMapper;
 
     public ExpenseAppService(
             ExpenseRepository expenseRepository,
+            OutboxEventRepository outboxEventRepository,
+            IdempotencyKeyRepository idempotencyKeyRepository,
             ExpenseTextParser textParser,
             GroqExpenseParser groqParser,
-            KafkaTemplate<String, String> kafkaTemplate,
             ObjectMapper objectMapper
     ) {
         this.expenseRepository = expenseRepository;
+        this.outboxEventRepository = outboxEventRepository;
+        this.idempotencyKeyRepository = idempotencyKeyRepository;
         this.textParser = textParser;
         this.groqParser = groqParser;
-        this.kafkaTemplate = kafkaTemplate;
         this.objectMapper = objectMapper;
+    }
+
+    @Transactional
+    public IdempotentExpenseResult recordExpenseIdempotent(CreateExpenseRequest request, String idempotencyKey) {
+        if (idempotencyKey == null || idempotencyKey.isBlank()) {
+            return new IdempotentExpenseResult(recordExpense(request), false);
+        }
+
+        String normalizedKey = idempotencyKey.trim();
+        Optional<IdempotencyKey> existing = idempotencyKeyRepository.findById(normalizedKey);
+        if (existing.isPresent() && existing.get().getResponseBody() != null && !existing.get().getResponseBody().isBlank()) {
+            return new IdempotentExpenseResult(deserializeResponse(existing.get().getResponseBody()), true);
+        }
+
+        String userId = (request.userId() != null && !request.userId().isBlank())
+                ? request.userId().trim()
+                : "demo-user";
+        int inserted = idempotencyKeyRepository.insertIfAbsent(normalizedKey, userId, "", Instant.now());
+        if (inserted == 0) {
+            IdempotencyKey replayed = idempotencyKeyRepository.findById(normalizedKey)
+                    .orElseThrow(() -> new IllegalStateException("Idempotency key missing after conflict: " + normalizedKey));
+            if (replayed.getResponseBody() == null || replayed.getResponseBody().isBlank()) {
+                throw new IllegalStateException("Concurrent idempotent request still in progress");
+            }
+            return new IdempotentExpenseResult(deserializeResponse(replayed.getResponseBody()), true);
+        }
+
+        ExpenseResponse created = recordExpense(request);
+        idempotencyKeyRepository.updateResponseBody(normalizedKey, serializeResponse(created));
+        return new IdempotentExpenseResult(created, false);
     }
 
     @Transactional
@@ -137,13 +173,14 @@ public class ExpenseAppService {
         entity.setRawText(request.rawText());
         entity.setSharedWithCsv(sharedWith.isEmpty() ? "" : String.join(",", sharedWith));
         entity.setPersonalShare(personalShare);
-        entity.setDebtorSharesJson(serializeDebtors(debtorShares));
+        entity.setDebtorShares(debtorShares);
         entity.setCreatedAt(Instant.now());
 
         Expense saved = expenseRepository.save(entity);
 
+        String eventId = UUID.randomUUID().toString();
         ExpenseRecordedEvent event = new ExpenseRecordedEvent(
-                UUID.randomUUID().toString(),
+                eventId,
                 "ExpenseRecorded",
                 saved.getId(),
                 saved.getUserId(),
@@ -159,7 +196,14 @@ public class ExpenseAppService {
                 saved.getCreatedAt()
         );
 
-        publishEvent(saved.getUserId(), event);
+        saveOutboxEvent(
+                UUID.fromString(eventId),
+                String.valueOf(saved.getId()),
+                KafkaTopics.EXPENSES,
+                saved.getUserId(),
+                "ExpenseRecorded",
+                event
+        );
 
         return new ExpenseResponse(
                 saved.getId(),
@@ -196,12 +240,15 @@ public class ExpenseAppService {
             return false;
         }
         Expense entity = found.get();
+        Map<String, BigDecimal> debtorShares = entity.getDebtorShares() != null
+                ? Map.copyOf(entity.getDebtorShares())
+                : Map.of();
+        BigDecimal personalShare = entity.getPersonalShare() != null ? entity.getPersonalShare() : entity.getAmount();
         expenseRepository.delete(entity);
 
-        BigDecimal personalShare = entity.getPersonalShare() != null ? entity.getPersonalShare() : entity.getAmount();
-        Map<String, BigDecimal> debtorShares = deserializeDebtors(entity.getDebtorSharesJson());
+        String eventId = UUID.randomUUID().toString();
         ExpenseDeletedEvent deletedEvent = new ExpenseDeletedEvent(
-                UUID.randomUUID().toString(),
+                eventId,
                 "ExpenseDeleted",
                 entity.getId(),
                 entity.getUserId(),
@@ -213,9 +260,42 @@ public class ExpenseAppService {
                 debtorShares,
                 Instant.now()
         );
-        publishDeletedEvent(entity.getUserId(), deletedEvent);
-        log.info("Deleted expense id={} and published ExpenseDeleted Saga compensation", id);
+        saveOutboxEvent(
+                UUID.fromString(eventId),
+                String.valueOf(entity.getId()),
+                KafkaTopics.EXPENSES,
+                entity.getUserId(),
+                "ExpenseDeleted",
+                deletedEvent
+        );
+        log.info("Deleted expense id={} and queued ExpenseDeleted in outbox", id);
         return true;
+    }
+
+    private void saveOutboxEvent(
+            UUID id,
+            String aggregateId,
+            String topic,
+            String partitionKey,
+            String eventType,
+            Object eventPayload
+    ) {
+        try {
+            OutboxEvent outbox = new OutboxEvent();
+            outbox.setId(id);
+            outbox.setAggregateId(aggregateId);
+            outbox.setTopic(topic);
+            outbox.setPartitionKey(partitionKey);
+            outbox.setEventType(eventType);
+            outbox.setPayload(objectMapper.writeValueAsString(eventPayload));
+            outbox.setStatus("PENDING");
+            outbox.setCreatedAt(Instant.now());
+            outboxEventRepository.save(outbox);
+            log.info("Queued {} in outbox id={} aggregateId={} partitionKey={}",
+                    eventType, id, aggregateId, partitionKey);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("Failed to serialize outbox event " + eventType, e);
+        }
     }
 
     private ParsedInput fromRegex(ExpenseTextParser.ParsedExpense p) {
@@ -235,17 +315,6 @@ public class ExpenseAppService {
         );
     }
 
-    private void publishEvent(String key, ExpenseRecordedEvent event) {
-        try {
-            String payload = objectMapper.writeValueAsString(event);
-            kafkaTemplate.send(KafkaTopics.EXPENSES, key, payload);
-            log.info("Published ExpenseRecorded eventId={} expenseId={} amount={} personalShare={} debtors={}",
-                    event.eventId(), event.expenseId(), event.amount(), event.personalShare(), event.debtorShares());
-        } catch (JsonProcessingException e) {
-            throw new IllegalStateException("Failed to serialize ExpenseRecordedEvent", e);
-        }
-    }
-
     private List<String> splitCsv(String csv) {
         if (csv == null || csv.isBlank()) {
             return List.of();
@@ -260,41 +329,25 @@ public class ExpenseAppService {
         return (preferred != null && !preferred.isBlank()) ? preferred.trim() : fallback;
     }
 
-    private void publishDeletedEvent(String key, ExpenseDeletedEvent event) {
+    private String serializeResponse(ExpenseResponse response) {
         try {
-            String payload = objectMapper.writeValueAsString(event);
-            kafkaTemplate.send(KafkaTopics.EXPENSES, key, payload);
-            log.info("Published ExpenseDeleted eventId={} expenseId={} personalShare={} debtors={}",
-                    event.eventId(), event.expenseId(), event.personalShare(), event.debtorShares());
+            return objectMapper.writeValueAsString(response);
         } catch (JsonProcessingException e) {
-            throw new IllegalStateException("Failed to serialize ExpenseDeletedEvent", e);
+            throw new IllegalStateException("Failed to serialize ExpenseResponse for idempotency", e);
         }
     }
 
-    private String serializeDebtors(Map<String, BigDecimal> debtorShares) {
-        if (debtorShares == null || debtorShares.isEmpty()) {
-            return "{}";
-        }
+    private ExpenseResponse deserializeResponse(String json) {
         try {
-            return objectMapper.writeValueAsString(debtorShares);
+            return objectMapper.readValue(json, ExpenseResponse.class);
         } catch (JsonProcessingException e) {
-            return "{}";
-        }
-    }
-
-    private Map<String, BigDecimal> deserializeDebtors(String json) {
-        if (json == null || json.isBlank()) {
-            return Map.of();
-        }
-        try {
-            return objectMapper.readValue(json, new TypeReference<>() {});
-        } catch (Exception e) {
-            return Map.of();
+            throw new IllegalStateException("Failed to deserialize cached ExpenseResponse", e);
         }
     }
 
     private ExpenseResponse toSimpleResponse(Expense entity, List<String> sharedWith) {
         BigDecimal share = entity.getPersonalShare() != null ? entity.getPersonalShare() : entity.getAmount();
+        Map<String, BigDecimal> shares = entity.getDebtorShares() != null ? entity.getDebtorShares() : Map.of();
         return new ExpenseResponse(
                 entity.getId(),
                 entity.getUserId(),
@@ -305,7 +358,7 @@ public class ExpenseAppService {
                 entity.getDescription(),
                 sharedWith,
                 share,
-                deserializeDebtors(entity.getDebtorSharesJson()),
+                shares,
                 "DB",
                 entity.getCreatedAt()
         );

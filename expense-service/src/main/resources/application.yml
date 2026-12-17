@@ -10,15 +10,19 @@ spring:
     password: ${SPRING_DATASOURCE_PASSWORD:spendlens}
   jpa:
     hibernate:
-      ddl-auto: update
+      ddl-auto: validate
     open-in-view: false
   flyway:
-    enabled: false
+    enabled: true
   kafka:
     bootstrap-servers: ${SPRING_KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
     producer:
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
       value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      acks: all
+      retries: 10
+      properties:
+        enable.idempotence: true
 
 management:
   endpoints:
@@ -27,6 +31,10 @@ management:
         include: health,info
 
 spendlens:
+  kafka:
+    topic-partitions: ${KAFKA_TOPIC_PARTITIONS:3}
+    topic-replicas: ${KAFKA_TOPIC_REPLICAS:0}
+    min-insync-replicas: ${KAFKA_MIN_INSYNC_REPLICAS:0}
   budget-service:
     url: ${BUDGET_SERVICE_URL:http://localhost:8082}
   subscription-service:
