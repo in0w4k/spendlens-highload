@@ -1,0 +1,979 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>SpendLens</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    :root {
+      --bg: var(--tg-theme-secondary-bg-color, #f2f2f7);
+      --card: var(--tg-theme-bg-color, #ffffff);
+      --text: var(--tg-theme-text-color, #111827);
+      --muted: var(--tg-theme-hint-color, #8e8e93);
+      --accent: var(--tg-theme-button-color, #007aff);
+      --accent-text: var(--tg-theme-button-text-color, #ffffff);
+      --sep: rgba(128, 128, 128, 0.18);
+      --soft: rgba(128, 128, 128, 0.10);
+      --green: #16a34a;
+      --amber: #d97706;
+      --red: #dc2626;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.4;
+      -webkit-font-smoothing: antialiased;
+      padding: 12px 14px 72px;
+    }
+
+    .app {
+      max-width: 480px;
+      margin: 0 auto;
+    }
+
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 2px 12px;
+    }
+
+    .brand {
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.3px;
+    }
+
+    .topbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .pill-btn {
+      border: none;
+      background: var(--card);
+      color: var(--muted);
+      font: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 6px 10px;
+      border-radius: 999px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .pill-btn:active { opacity: 0.7; }
+
+    .pill-btn.active {
+      background: var(--accent);
+      color: var(--accent-text);
+    }
+
+    .bell-badge {
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 1px 5px;
+      border-radius: 999px;
+      background: var(--soft);
+      color: var(--text);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .pill-btn.active .bell-badge {
+      background: rgba(255, 255, 255, 0.25);
+      color: var(--accent-text);
+    }
+
+    .filter-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 16px;
+      background: var(--soft);
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .clickable { cursor: pointer; }
+
+    .user-drawer {
+      display: none;
+      gap: 6px;
+      margin-bottom: 12px;
+    }
+
+    .user-drawer.open { display: flex; }
+
+    .user-drawer input {
+      flex: 1;
+      border: 1px solid var(--sep);
+      background: var(--card);
+      color: var(--text);
+      border-radius: 12px;
+      padding: 8px 12px;
+      font: inherit;
+      font-size: 14px;
+      outline: none;
+    }
+
+    .card {
+      background: var(--card);
+      border-radius: 16px;
+      margin-bottom: 12px;
+      overflow: hidden;
+    }
+
+    .hero {
+      padding: 16px;
+    }
+
+    .hero-label {
+      font-size: 13px;
+      color: var(--muted);
+      font-weight: 500;
+    }
+
+    .hero-amount {
+      font-size: 32px;
+      font-weight: 700;
+      letter-spacing: -0.6px;
+      font-variant-numeric: tabular-nums;
+      margin: 4px 0 12px;
+    }
+
+    .hero-links {
+      display: flex;
+      gap: 16px;
+      padding-top: 10px;
+      border-top: 1px solid var(--sep);
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .hero-link {
+      background: none;
+      border: none;
+      color: inherit;
+      font: inherit;
+      cursor: pointer;
+      padding: 0;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .hero-link strong {
+      color: var(--text);
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .composer {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 6px 6px 14px;
+    }
+
+    .composer input {
+      flex: 1;
+      min-width: 0;
+      border: none;
+      background: transparent;
+      color: var(--text);
+      font: inherit;
+      font-size: 15px;
+      padding: 8px 0;
+      outline: none;
+    }
+
+    .composer input::placeholder { color: var(--muted); }
+
+    .send-btn {
+      border: none;
+      background: var(--accent);
+      color: var(--accent-text);
+      font: inherit;
+      font-size: 14px;
+      font-weight: 600;
+      padding: 9px 14px;
+      border-radius: 12px;
+      cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .send-btn:disabled { opacity: 0.55; cursor: default; }
+
+    .tabs {
+      display: flex;
+      gap: 4px;
+      background: var(--soft);
+      padding: 4px;
+      border-radius: 14px;
+      margin-bottom: 12px;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+
+    .tabs::-webkit-scrollbar { display: none; }
+
+    .tab-btn {
+      flex: 1;
+      min-width: 0;
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      font: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 7px 6px;
+      border-radius: 10px;
+      cursor: pointer;
+      white-space: nowrap;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      transition: background 0.15s, color 0.15s;
+    }
+
+    .tab-btn.active {
+      background: var(--card);
+      color: var(--text);
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+    }
+
+    .tab-count {
+      font-size: 11px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--soft);
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .row {
+      padding: 13px 16px;
+      border-bottom: 1px solid var(--sep);
+    }
+
+    .row:last-child { border-bottom: none; }
+
+    .row-main {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .row-left { min-width: 0; flex: 1; }
+
+    .row-title {
+      font-size: 15px;
+      font-weight: 600;
+      word-break: break-word;
+    }
+
+    .row-sub {
+      font-size: 12.5px;
+      color: var(--muted);
+      margin-top: 2px;
+      word-break: break-word;
+    }
+
+    .row-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .amount {
+      font-size: 15px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .text-btn {
+      border: none;
+      background: var(--soft);
+      color: var(--accent);
+      font: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 5px 10px;
+      border-radius: 8px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .text-btn.ok {
+      background: rgba(22, 163, 74, 0.12);
+      color: var(--green);
+    }
+
+    .icon-x {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      font: inherit;
+      font-size: 18px;
+      line-height: 1;
+      width: 26px;
+      height: 26px;
+      border-radius: 8px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .icon-x:hover {
+      background: rgba(220, 38, 38, 0.12);
+      color: var(--red);
+    }
+
+    .settled-pill {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--green);
+    }
+
+    .bar-bg {
+      height: 5px;
+      background: var(--soft);
+      border-radius: 999px;
+      overflow: hidden;
+      margin-top: 8px;
+    }
+
+    .bar-fill {
+      height: 100%;
+      background: var(--accent);
+      border-radius: 999px;
+      transition: width 0.25s ease;
+    }
+
+    .bar-fill.warn { background: var(--amber); }
+    .bar-fill.bad { background: var(--red); }
+
+    .inline-edit {
+      display: none;
+      align-items: center;
+      gap: 6px;
+      margin-top: 10px;
+    }
+
+    .inline-edit.open { display: flex; }
+
+    .inline-edit input {
+      width: 120px;
+      border: 1px solid var(--sep);
+      background: var(--bg);
+      color: var(--text);
+      border-radius: 9px;
+      padding: 6px 10px;
+      font: inherit;
+      font-size: 13px;
+      outline: none;
+    }
+
+    .inline-edit button {
+      border: none;
+      background: var(--accent);
+      color: var(--accent-text);
+      font: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 6px 12px;
+      border-radius: 9px;
+      cursor: pointer;
+    }
+
+    .empty {
+      padding: 28px 16px;
+      text-align: center;
+      font-size: 13.5px;
+      color: var(--muted);
+    }
+
+    .toast {
+      position: fixed;
+      left: 50%;
+      bottom: 18px;
+      transform: translateX(-50%) translateY(20px);
+      background: #1f2937;
+      color: #ffffff;
+      font-size: 13px;
+      font-weight: 500;
+      padding: 10px 16px;
+      border-radius: 12px;
+      max-width: min(440px, calc(100vw - 28px));
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s, transform 0.2s;
+      z-index: 50;
+    }
+
+    .toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+
+    .toast.error { background: var(--red); }
+  </style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="brand">SpendLens</div>
+    <div class="topbar-actions">
+      <button id="userPillBtn" class="pill-btn" type="button" title="Сменить пользователя">tg-5161083229</button>
+      <button id="eventsBellBtn" class="pill-btn" type="button" title="События Kafka">🔔<span id="bellBadge" class="bell-badge" style="display:none">0</span></button>
+      <button id="refreshBtn" class="pill-btn" type="button" title="Обновить">↻</button>
+    </div>
+  </header>
+
+  <div id="userDrawer" class="user-drawer">
+    <input id="userIdInput" type="text" value="tg-5161083229" placeholder="User ID" />
+    <button id="applyUserBtn" class="send-btn" type="button">OK</button>
+  </div>
+
+  <section class="card hero">
+    <div class="hero-label">Потрачено за месяц</div>
+    <div id="heroTotal" class="hero-amount">0 ₸</div>
+    <div class="hero-links">
+      <button id="jumpDebts" class="hero-link" type="button">Должны: <strong id="heroDebts">0 ₸</strong></button>
+      <button id="jumpSubs" class="hero-link" type="button">Подписки: <strong id="heroSubs">0</strong></button>
+    </div>
+  </section>
+
+  <section class="card composer">
+    <input id="rawInput" type="text" placeholder="Трата, долг, возврат или лимит" />
+    <button id="sendBtn" class="send-btn" type="button">Добавить</button>
+  </section>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab-btn active" data-tab="expenses" type="button">Траты</button>
+    <button class="tab-btn" data-tab="budgets" type="button">Бюджет</button>
+    <button class="tab-btn" data-tab="debts" type="button">Долги</button>
+    <button class="tab-btn" data-tab="subs" type="button">Подписки</button>
+  </nav>
+
+  <main id="panel" class="card">
+    <div class="empty">Загрузка...</div>
+  </main>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script>
+  const CATEGORY_LABELS = {
+    FOOD: 'Еда',
+    TRANSPORT: 'Транспорт',
+    SUBSCRIPTION: 'Подписки',
+    ENTERTAINMENT: 'Развлечения',
+    SHOPPING: 'Покупки',
+    OTHER: 'Другое'
+  };
+
+  const state = {
+    tab: 'expenses',
+    showEvents: false,
+    categoryFilter: null,
+    userId: 'tg-5161083229',
+    stats: [],
+    budgets: [],
+    subs: [],
+    debts: [],
+    expenses: [],
+    notifs: [],
+    openEditors: new Set()
+  };
+
+  const tg = window.Telegram && window.Telegram.WebApp;
+  if (tg) {
+    tg.ready();
+    tg.expand();
+    const tgUser = tg.initDataUnsafe && tg.initDataUnsafe.user;
+    if (tgUser && tgUser.id) {
+      state.userId = 'tg-' + tgUser.id;
+      document.getElementById('userIdInput').value = state.userId;
+    }
+  }
+  syncUserPill();
+
+  let toastTimer = null;
+
+  function showToast(text, isError = false) {
+    const el = document.getElementById('toast');
+    el.textContent = text;
+    el.className = 'toast show' + (isError ? ' error' : '');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      el.className = 'toast';
+    }, 3200);
+  }
+
+  function escapeHtml(value) {
+    return String(value ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function formatMoney(value, currency = 'KZT') {
+    const num = Number(value) || 0;
+    const isWhole = Math.abs(num - Math.round(num)) < 0.005;
+    const formatted = num.toLocaleString('ru-RU', {
+      minimumFractionDigits: isWhole ? 0 : 2,
+      maximumFractionDigits: 2
+    });
+    const sign = !currency || currency === 'KZT' ? '₸' : escapeHtml(currency);
+    return `${formatted} ${sign}`;
+  }
+
+  function syncUserPill() {
+    const pill = document.getElementById('userPillBtn');
+    const shortId = state.userId.length > 14 ? state.userId.slice(0, 14) + '…' : state.userId;
+    pill.textContent = shortId;
+  }
+
+  async function api(url, opts = {}) {
+    const res = await fetch(url, {
+      headers: { 'Content-Type': 'application/json' },
+      ...opts
+    });
+    if (!res.ok) {
+      let msg = res.statusText;
+      try {
+        const body = await res.text();
+        if (body) {
+          try {
+            const parsed = JSON.parse(body);
+            msg = parsed.message || parsed.error || body;
+          } catch {
+            msg = body;
+          }
+        }
+      } catch {
+      }
+      throw new Error(msg);
+    }
+    if (res.status === 204) return null;
+    return res.json();
+  }
+
+  async function refreshAll() {
+    const u = encodeURIComponent(state.userId);
+    const [stats, budgets, subs, debts, expenses, notifs] = await Promise.all([
+      api(`/api/v1/budgets/${u}/stats`).catch(() => []),
+      api(`/api/v1/budgets/${u}`).catch(() => []),
+      api(`/api/v1/subscriptions/${u}`).catch(() => []),
+      api(`/api/v1/debts/${u}`).catch(() => []),
+      api(`/api/v1/expenses/${u}`).catch(() => []),
+      api(`/api/v1/notifications/${u}`).catch(() => [])
+    ]);
+
+    state.stats = Array.isArray(stats) ? stats : [];
+    state.budgets = Array.isArray(budgets) ? budgets : [];
+    state.subs = Array.isArray(subs) ? subs : [];
+    state.debts = Array.isArray(debts) ? debts : [];
+    state.expenses = Array.isArray(expenses) ? expenses : [];
+    state.notifs = Array.isArray(notifs) ? notifs : [];
+
+    renderSummary();
+    renderPanel();
+  }
+
+  function renderSummary() {
+    const totalSpent = state.stats.reduce((sum, s) => sum + (Number(s.totalPersonalSpent) || 0), 0);
+    const totalDebts = state.debts.reduce((sum, d) => sum + Math.max(0, Number(d.remainingBalance) || 0), 0);
+    const activeSubs = state.subs.filter(s => s.status !== 'CANCELLED').length;
+
+    document.getElementById('heroTotal').textContent = formatMoney(totalSpent);
+    document.getElementById('heroDebts').textContent = formatMoney(totalDebts);
+    document.getElementById('heroSubs').textContent = String(activeSubs);
+    const badge = document.getElementById('bellBadge');
+    badge.textContent = String(state.notifs.length);
+    badge.style.display = state.notifs.length > 0 ? 'inline-block' : 'none';
+  }
+
+  function setTab(tab) {
+    state.tab = tab;
+    state.showEvents = false;
+    document.getElementById('eventsBellBtn').classList.remove('active');
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.tab === tab);
+    });
+    renderPanel();
+  }
+
+  function renderPanel() {
+    const panel = document.getElementById('panel');
+    if (state.showEvents) {
+      panel.innerHTML = renderEvents();
+      return;
+    }
+    switch (state.tab) {
+      case 'expenses':
+        panel.innerHTML = renderExpenses();
+        break;
+      case 'budgets':
+        panel.innerHTML = renderBudgets();
+        break;
+      case 'debts':
+        panel.innerHTML = renderDebts();
+        break;
+      case 'subs':
+        panel.innerHTML = renderSubs();
+        break;
+    }
+  }
+
+  function renderExpenses() {
+    let list = state.expenses;
+    let filterBar = '';
+    if (state.categoryFilter) {
+      list = state.expenses.filter(e => e.category === state.categoryFilter);
+      const filterName = CATEGORY_LABELS[state.categoryFilter] || state.categoryFilter;
+      filterBar = `
+        <div class="filter-bar">
+          <span>Категория: ${escapeHtml(filterName)}</span>
+          <button class="text-btn" type="button" data-action="clear-filter">Сбросить</button>
+        </div>`;
+    }
+    if (!list.length) {
+      return filterBar + `<div class="empty">${state.categoryFilter ? 'В этой категории трат нет.' : 'Трат пока нет. Добавь первую выше.'}</div>`;
+    }
+    return filterBar + list.slice(0, 25).map(e => {
+      const cat = CATEGORY_LABELS[e.category] || e.category || 'Другое';
+      const rawDesc = (e.description || '').trim();
+      const title = (e.merchant && e.merchant !== 'General')
+        ? e.merchant
+        : (rawDesc && rawDesc.length <= 28 ? rawDesc : cat);
+      const hasShareDiff = e.personalShare != null && Math.abs(Number(e.personalShare) - Number(e.amount)) > 0.005;
+      const shareNote = hasShareDiff ? ` · твоя доля ${formatMoney(e.personalShare, e.currency)}` : '';
+      const shared = e.sharedWith && e.sharedWith.length ? ` · долг: ${e.sharedWith.join(', ')}` : '';
+      return `
+        <div class="row">
+          <div class="row-main">
+            <div class="row-left">
+              <div class="row-title">${escapeHtml(title)}</div>
+              <div class="row-sub">${escapeHtml(cat + shareNote + shared)}</div>
+            </div>
+            <div class="row-right">
+              <span class="amount">${formatMoney(e.amount, e.currency)}</span>
+              <button class="icon-x" type="button" data-action="delete-expense" data-id="${e.id}" title="Удалить">×</button>
+            </div>
+          </div>
+        </div>`;
+    }).join('');
+  }
+
+  function renderBudgets() {
+    if (!state.stats.length) {
+      return '<div class="empty">Статистика по категориям появится после первой траты.</div>';
+    }
+    return state.stats.map(s => {
+      const b = state.budgets.find(x => x.category === s.category);
+      const limit = b ? Number(b.monthlyLimit) : 50000;
+      const spent = Number(s.totalPersonalSpent) || 0;
+      const pct = limit > 0 ? Math.min(100, Math.round((spent / limit) * 100)) : 0;
+      const cls = pct >= 100 ? 'bad' : pct >= 80 ? 'warn' : '';
+      const catLabel = CATEGORY_LABELS[s.category] || s.category;
+      const key = 'budget-' + s.category;
+      const isOpen = state.openEditors.has(key);
+
+      return `
+        <div class="row">
+          <div class="row-main">
+            <div class="row-left clickable" data-action="filter-category" data-category="${escapeHtml(s.category)}" title="Показать траты категории">
+              <div class="row-title">${escapeHtml(catLabel)}</div>
+              <div class="row-sub">${formatMoney(spent)} из ${formatMoney(limit)} · ${s.txCount} опер.</div>
+            </div>
+            <div class="row-right">
+              <button class="text-btn" type="button" data-action="toggle-editor" data-key="${escapeHtml(key)}">Лимит</button>
+            </div>
+          </div>
+          <div class="bar-bg clickable" data-action="filter-category" data-category="${escapeHtml(s.category)}"><div class="bar-fill ${cls}" style="width:${pct}%"></div></div>
+          <div class="inline-edit ${isOpen ? 'open' : ''}" data-editor="${escapeHtml(key)}">
+            <input type="number" min="1" value="${limit}" data-input="${escapeHtml(key)}" />
+            <button type="button" data-action="save-budget" data-category="${escapeHtml(s.category)}" data-key="${escapeHtml(key)}">Сохранить</button>
+          </div>
+        </div>`;
+    }).join('');
+  }
+
+  function renderDebts() {
+    if (!state.debts.length) {
+      return '<div class="empty">Никто ничего не должен.</div>';
+    }
+    return state.debts.map(d => {
+      const rem = Number(d.remainingBalance) || 0;
+      const key = 'debt-' + d.id;
+      const isOpen = state.openEditors.has(key);
+      return `
+        <div class="row">
+          <div class="row-main">
+            <div class="row-left">
+              <div class="row-title">${escapeHtml(d.friendName)}</div>
+              <div class="row-sub">Всего ${formatMoney(d.totalOwed, d.currency)} · вернул ${formatMoney(d.totalRepaid, d.currency)}</div>
+            </div>
+            <div class="row-right">
+              ${rem > 0
+                ? `<span class="amount">${formatMoney(rem, d.currency)}</span>
+                   <button class="text-btn ok" type="button" data-action="repay" data-friend="${escapeHtml(d.friendName)}" data-amount="${rem}">Вернул</button>`
+                : `<span class="settled-pill">Погашен</span>`}
+              <button class="text-btn" type="button" data-action="toggle-editor" data-key="${escapeHtml(key)}">Изм.</button>
+              <button class="icon-x" type="button" data-action="delete-debt" data-id="${d.id}" title="Удалить">×</button>
+            </div>
+          </div>
+          <div class="inline-edit ${isOpen ? 'open' : ''}" data-editor="${escapeHtml(key)}">
+            <input type="number" min="0" step="any" value="${rem}" placeholder="Остаток" data-input="${escapeHtml(key)}" />
+            <button type="button" data-action="save-debt" data-id="${d.id}" data-key="${escapeHtml(key)}">Сохранить</button>
+          </div>
+        </div>`;
+    }).join('');
+  }
+
+  function renderSubs() {
+    if (!state.subs.length) {
+      return '<div class="empty">Подписки появятся автоматически при добавлении регулярных трат.</div>';
+    }
+    return state.subs.map(s => {
+      const key = 'sub-' + s.id;
+      const isOpen = state.openEditors.has(key);
+      return `
+        <div class="row">
+          <div class="row-main">
+            <div class="row-left">
+              <div class="row-title">${escapeHtml(s.merchant)}</div>
+              <div class="row-sub">Списание: ${escapeHtml(s.nextChargeDate)}</div>
+            </div>
+            <div class="row-right">
+              <span class="amount">${formatMoney(s.amount, s.currency)}</span>
+              <button class="text-btn" type="button" data-action="toggle-editor" data-key="${escapeHtml(key)}">День</button>
+              <button class="icon-x" type="button" data-action="delete-sub" data-id="${s.id}" title="Удалить">×</button>
+            </div>
+          </div>
+          <div class="inline-edit ${isOpen ? 'open' : ''}" data-editor="${escapeHtml(key)}">
+            <input type="number" min="1" max="31" placeholder="1–31" data-input="${escapeHtml(key)}" />
+            <button type="button" data-action="save-sub-day" data-merchant="${escapeHtml(s.merchant)}" data-key="${escapeHtml(key)}">Сохранить</button>
+          </div>
+        </div>`;
+    }).join('');
+  }
+
+  function renderEvents() {
+    const header = `
+      <div class="filter-bar">
+        <span>События Kafka</span>
+        <button class="icon-x" type="button" data-action="close-events" title="Закрыть">×</button>
+      </div>`;
+    if (!state.notifs.length) {
+      return header + '<div class="empty">Событий из Kafka пока нет.</div>';
+    }
+    return header + state.notifs.slice(0, 20).map(n => `
+      <div class="row">
+        <div class="row-title">${escapeHtml(n.title)}</div>
+        <div class="row-sub">${escapeHtml(n.message)}</div>
+        <div class="row-sub" style="margin-top:4px;opacity:0.8">${escapeHtml(n.topic)} · ${escapeHtml(n.deliveryStatus)}</div>
+      </div>`).join('');
+  }
+
+  async function submitExpense() {
+    const input = document.getElementById('rawInput');
+    const btn = document.getElementById('sendBtn');
+    const rawText = input.value.trim();
+    if (!rawText) return;
+
+    btn.disabled = true;
+    try {
+      const res = await api('/api/v1/expenses/input', {
+        method: 'POST',
+        body: JSON.stringify({ userId: state.userId, rawText })
+      });
+      const failed = res.intent === 'ERROR' || res.intent === 'UNKNOWN';
+      if (!failed) {
+        input.value = '';
+        setTimeout(refreshAll, 800);
+      }
+      showToast(res.message || 'Готово', failed);
+    } catch (err) {
+      showToast(err.message || 'Не удалось выполнить запрос', true);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  document.getElementById('userPillBtn').addEventListener('click', () => {
+    document.getElementById('userDrawer').classList.toggle('open');
+  });
+
+  document.getElementById('applyUserBtn').addEventListener('click', () => {
+    const val = document.getElementById('userIdInput').value.trim();
+    if (!val) return;
+    state.userId = val;
+    state.openEditors.clear();
+    syncUserPill();
+    document.getElementById('userDrawer').classList.remove('open');
+    refreshAll();
+  });
+
+  document.getElementById('eventsBellBtn').addEventListener('click', () => {
+    state.showEvents = !state.showEvents;
+    document.getElementById('eventsBellBtn').classList.toggle('active', state.showEvents);
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.classList.toggle('active', !state.showEvents && btn.dataset.tab === state.tab);
+    });
+    renderPanel();
+  });
+
+  document.getElementById('refreshBtn').addEventListener('click', () => {
+    refreshAll().then(() => showToast('Обновлено'));
+  });
+
+  document.getElementById('jumpDebts').addEventListener('click', () => setTab('debts'));
+  document.getElementById('jumpSubs').addEventListener('click', () => setTab('subs'));
+
+  document.getElementById('sendBtn').addEventListener('click', submitExpense);
+  document.getElementById('rawInput').addEventListener('keydown', e => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      submitExpense();
+    }
+  });
+
+  document.querySelector('.tabs').addEventListener('click', e => {
+    const btn = e.target.closest('.tab-btn');
+    if (btn && btn.dataset.tab) {
+      setTab(btn.dataset.tab);
+    }
+  });
+
+  document.getElementById('panel').addEventListener('click', async e => {
+    const btn = e.target.closest('[data-action]');
+    if (!btn) return;
+    const action = btn.dataset.action;
+
+    try {
+      if (action === 'close-events') {
+        state.showEvents = false;
+        document.getElementById('eventsBellBtn').classList.remove('active');
+        setTab(state.tab);
+      } else if (action === 'filter-category') {
+        state.categoryFilter = btn.dataset.category || null;
+        setTab('expenses');
+      } else if (action === 'clear-filter') {
+        state.categoryFilter = null;
+        renderPanel();
+      } else if (action === 'delete-expense') {
+        await api('/api/v1/expenses/' + btn.dataset.id, { method: 'DELETE' });
+        showToast('Трата удалена · бюджет и долги пересчитываются');
+        setTimeout(refreshAll, 700);
+      } else if (action === 'toggle-editor') {
+        const key = btn.dataset.key;
+        if (state.openEditors.has(key)) {
+          state.openEditors.delete(key);
+        } else {
+          state.openEditors.add(key);
+        }
+        renderPanel();
+      } else if (action === 'save-budget') {
+        const key = btn.dataset.key;
+        const input = document.querySelector(`[data-input="${CSS.escape(key)}"]`);
+        const val = parseFloat(input && input.value);
+        if (!val || val <= 0) {
+          showToast('Введи положительный лимит', true);
+          return;
+        }
+        await api('/api/v1/budgets', {
+          method: 'PUT',
+          body: JSON.stringify({
+            userId: state.userId,
+            category: btn.dataset.category,
+            monthlyLimit: val,
+            currency: 'KZT'
+          })
+        });
+        state.openEditors.delete(key);
+        showToast('Лимит обновлён');
+        refreshAll();
+      } else if (action === 'repay') {
+        await api('/api/v1/repayments', {
+          method: 'POST',
+          body: JSON.stringify({
+            userId: state.userId,
+            friendName: btn.dataset.friend,
+            amount: Number(btn.dataset.amount),
+            note: 'Mini App'
+          })
+        });
+        showToast(`Долг закрыт: ${btn.dataset.friend}`);
+        setTimeout(refreshAll, 700);
+      } else if (action === 'save-debt') {
+        const key = btn.dataset.key;
+        const input = document.querySelector(`[data-input="${CSS.escape(key)}"]`);
+        const val = parseFloat(input && input.value);
+        if (Number.isNaN(val) || val < 0) {
+          showToast('Укажи остаток ≥ 0', true);
+          return;
+        }
+        await api('/api/v1/debts/' + btn.dataset.id, {
+          method: 'PUT',
+          body: JSON.stringify({ remainingBalance: val })
+        });
+        state.openEditors.delete(key);
+        showToast('Долг обновлён');
+        setTimeout(refreshAll, 600);
+      } else if (action === 'delete-debt') {
+        await api('/api/v1/debts/' + btn.dataset.id, { method: 'DELETE' });
+        showToast('Долг удалён');
+        refreshAll();
+      } else if (action === 'save-sub-day') {
+        const key = btn.dataset.key;
+        const input = document.querySelector(`[data-input="${CSS.escape(key)}"]`);
+        const day = parseInt(input && input.value, 10);
+        if (!day || day < 1 || day > 31) {
+          showToast('Укажи число от 1 до 31', true);
+          return;
+        }
+        await api('/api/v1/subscriptions/schedule', {
+          method: 'PUT',
+          body: JSON.stringify({
+            userId: state.userId,
+            merchant: btn.dataset.merchant,
+            billingDay: day
+          })
+        });
+        state.openEditors.delete(key);
+        showToast('Дата списания обновлена');
+        refreshAll();
+      } else if (action === 'delete-sub') {
+        await api('/api/v1/subscriptions/' + btn.dataset.id, { method: 'DELETE' });
+        showToast('Подписка удалена');
+        refreshAll();
+      }
+    } catch (err) {
+      showToast(err.message || 'Ошибка запроса', true);
+    }
+  });
+
+  refreshAll();
+</script>
+</body>
+</html>

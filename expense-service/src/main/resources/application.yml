@@ -1,0 +1,32 @@
+server:
+  port: 8081
+
+spring:
+  application:
+    name: expense-service
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/expense_db}
+    username: ${SPRING_DATASOURCE_USERNAME:spendlens}
+    password: ${SPRING_DATASOURCE_PASSWORD:spendlens}
+  jpa:
+    hibernate:
+      ddl-auto: update
+    open-in-view: false
+  kafka:
+    bootstrap-servers: ${SPRING_KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+
+spendlens:
+  budget-service:
+    url: ${BUDGET_SERVICE_URL:http://localhost:8082}
+  subscription-service:
+    url: ${SUBSCRIPTION_SERVICE_URL:http://localhost:8083}
+  debt-service:
+    url: ${DEBT_SERVICE_URL:http://localhost:8084}
+  telegram:
+    bot-token: ${TELEGRAM_BOT_TOKEN:}
+  groq:
+    api-key: ${GROQ_API_KEY:}
+    model: ${GROQ_MODEL:openai/gpt-oss-120b}
