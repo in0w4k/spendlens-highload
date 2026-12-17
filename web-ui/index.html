@@ -475,6 +475,69 @@
     .badge.hit { background: rgba(22, 163, 74, 0.12); color: var(--green); }
     .badge.miss { background: rgba(217, 119, 6, 0.14); color: var(--amber); }
 
+    .month-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin: 4px 0 10px;
+    }
+
+    .month-btn {
+      border: none;
+      background: var(--soft);
+      color: var(--muted);
+      font: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 5px 10px;
+      border-radius: 999px;
+      cursor: pointer;
+    }
+
+    .month-btn.active {
+      background: var(--accent);
+      color: var(--accent-text);
+    }
+
+    .range-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      margin: 0 0 10px;
+    }
+
+    .range-bar input[type="date"] {
+      border: 1px solid var(--sep);
+      background: var(--bg);
+      color: var(--text);
+      font: inherit;
+      font-size: 12px;
+      padding: 4px 8px;
+      border-radius: 8px;
+      outline: none;
+    }
+
+    .dev-toggle {
+      width: 100%;
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      font: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 12px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      cursor: pointer;
+    }
+
+    .dev-panel {
+      border-top: 1px solid var(--sep);
+      background: rgba(127, 127, 127, 0.04);
+    }
+
     .sys-table {
       width: 100%;
       border-collapse: collapse;
@@ -543,7 +606,7 @@
     <button class="tab-btn" data-tab="budgets" type="button">Бюджет</button>
     <button class="tab-btn" data-tab="debts" type="button">Долги</button>
     <button class="tab-btn" data-tab="subs" type="button">Подписки</button>
-    <button class="tab-btn" data-tab="system" type="button">Analytics &amp; System</button>
+    <button class="tab-btn" data-tab="system" type="button">Аналитика</button>
   </nav>
 
   <main id="panel" class="card">
@@ -575,6 +638,10 @@
     expenses: [],
     notifs: [],
     analytics: null,
+    selectedMonth: '',
+    fromDate: '',
+    toDate: '',
+    showDevPanel: false,
     budgetMeta: { cache: '-', instance: '-', ms: null },
     encoding: null,
     encodingLoading: false,
@@ -625,6 +692,16 @@
     return `${formatted} ${sign}`;
   }
 
+  const MONTH_LABELS = ['Янв', 'Фев', 'Мар', 'Апр', 'Май', 'Июн', 'Июл', 'Авг', 'Сен', 'Окт', 'Ноя', 'Дек'];
+
+  function formatMonthLabel(ym) {
+    const parts = String(ym || '').split('-');
+    if (parts.length !== 2) return ym;
+    const idx = parseInt(parts[1], 10) - 1;
+    const name = MONTH_LABELS[idx] || parts[1];
+    return `${name} ${parts[0]}`;
+  }
+
   function syncUserPill() {
     const pill = document.getElementById('userPillBtn');
     const shortId = state.userId.length > 14 ? state.userId.slice(0, 14) + '…' : state.userId;
@@ -668,6 +745,18 @@
     return res.json();
   }
 
+  function fetchAnalytics(u, month = '', fromDate = '', toDate = '') {
+    const params = new URLSearchParams();
+    if (fromDate || toDate) {
+      if (fromDate) params.set('from', fromDate);
+      if (toDate) params.set('to', toDate);
+    } else if (month) {
+      params.set('month', month);
+    }
+    const qs = params.toString();
+    return api(`/api/v1/expenses/${u}/analytics${qs ? '?' + qs : ''}`);
+  }
+
   async function refreshAll() {
     const u = encodeURIComponent(state.userId);
     const [stats, budgets, subs, debts, expenses, notifs, analytics] = await Promise.all([
@@ -677,7 +766,7 @@
       api(`/api/v1/debts/${u}`).catch(() => []),
       api(`/api/v1/expenses/${u}`).catch(() => []),
       api(`/api/v1/notifications/${u}`).catch(() => []),
-      api(`/api/v1/expenses/${u}/analytics`).catch(() => null)
+      fetchAnalytics(u, state.selectedMonth, state.fromDate, state.toDate).catch(() => null)
     ]);
 
     state.analytics = analytics && typeof analytics === 'object' ? analytics : null;
@@ -876,23 +965,27 @@
   }
 
   function renderSystem() {
-    const m = state.budgetMeta;
-    const cacheCls = m.cache === 'HIT' ? 'hit' : m.cache === 'MISS' ? 'miss' : '';
-    const badges = `
-      <div class="sys-section">
-        <div class="sys-head">
-          <span class="sys-title">Budget API · последний ответ</span>
-          <button class="text-btn" type="button" data-action="ping-budget">Запросить</button>
-        </div>
-        <div class="badges">
-          <span class="badge ${cacheCls}">X-Cache: ${escapeHtml(m.cache)}</span>
-          <span class="badge">X-Instance-Id: ${escapeHtml(m.instance)}</span>
-          <span class="badge">${m.ms == null ? '-' : m.ms + ' ms'}</span>
-        </div>
+    const a = state.analytics;
+    const months = a && Array.isArray(a.availableMonths) ? a.availableMonths : [];
+    const isAllTime = state.selectedMonth === '' && !state.fromDate && !state.toDate;
+    const monthBar = months.length ? `
+      <div class="month-bar">
+        <button class="month-btn ${isAllTime ? 'active' : ''}" type="button" data-action="select-month" data-month="">Всё время</button>
+        ${months.map(mon => `
+          <button class="month-btn ${!state.fromDate && !state.toDate && state.selectedMonth === mon ? 'active' : ''}" type="button" data-action="select-month" data-month="${escapeHtml(mon)}">${escapeHtml(formatMonthLabel(mon))}</button>
+        `).join('')}
+      </div>` : '';
+
+    const rangeBar = `
+      <div class="range-bar">
+        <input id="analyticsFrom" type="date" value="${escapeHtml(state.fromDate)}" />
+        <span class="sys-note" style="margin:0">—</span>
+        <input id="analyticsTo" type="date" value="${escapeHtml(state.toDate)}" />
+        <button class="text-btn" type="button" data-action="apply-range">Показать</button>
+        ${state.fromDate || state.toDate ? '<button class="icon-x" type="button" data-action="clear-range" title="Сбросить период">×</button>' : ''}
       </div>`;
 
-    const a = state.analytics;
-    let categories = '<div class="sys-note">Нет данных аналитики.</div>';
+    let categories = '<div class="sys-note">Нет данных за выбранный период.</div>';
     let trend = '';
     if (a && Array.isArray(a.byCategory) && a.byCategory.length) {
       categories = `
@@ -908,7 +1001,10 @@
               <td>${Number(c.sharePercent || 0).toFixed(1)}%</td>
             </tr>`).join('')}
         </table>`;
-      const days = (a.dailyTrend || []).slice(0, 10);
+      const hasFilter = Boolean(state.selectedMonth || state.fromDate || state.toDate);
+      const days = hasFilter
+        ? (a.dailyTrend || []).slice(0, 90)
+        : (a.dailyTrend || []).slice(0, 10);
       if (days.length) {
         trend = `
           <div class="sys-section">
@@ -923,39 +1019,79 @@
                   <td>${formatMoney(d.cumulativeSpent)}</td>
                 </tr>`).join('')}
             </table>
-            <div class="sys-note">SUM() OVER (ORDER BY day) · последние ${days.length} дн.</div>
+            <div class="sys-note">Показано дней: ${days.length}</div>
           </div>`;
       }
     }
     const analytics = `
       <div class="sys-section">
         <div class="sys-head"><span class="sys-title">Траты по категориям</span></div>
+        ${monthBar}
+        ${rangeBar}
         ${categories}
       </div>${trend}`;
 
-    const e = state.encoding;
-    let encodingBody = '<div class="sys-note">Сериализует траты пользователя в JSON и Protobuf и сравнивает размер и время.</div>';
-    if (state.encodingLoading) {
-      encodingBody = '<div class="sys-note">Считаю...</div>';
-    } else if (e) {
-      encodingBody = `
-        <table class="sys-table">
-          <tr><th></th><th>JSON</th><th>Protobuf</th></tr>
-          <tr><td>Байты</td><td>${Number(e.jsonBytes).toLocaleString('ru-RU')}</td><td>${Number(e.protobufBytes).toLocaleString('ru-RU')}</td></tr>
-          <tr><td>Сериализация, ms</td><td>${Number(e.jsonSerializeMs).toFixed(2)}</td><td>${Number(e.protobufSerializeMs).toFixed(2)}</td></tr>
-        </table>
-        <div class="sys-note">${e.recordCount} записей · Protobuf меньше на ${Number(e.compressionRatioPercent).toFixed(1)}%</div>`;
-    }
-    const encoding = `
-      <div class="sys-section">
-        <div class="sys-head">
-          <span class="sys-title">Кодирование</span>
-          <button class="text-btn" type="button" data-action="run-encoding" ${state.encodingLoading ? 'disabled' : ''}>JSON vs Protobuf Benchmark</button>
-        </div>
-        ${encodingBody}
-      </div>`;
+    let devPanel = '';
+    if (state.showDevPanel) {
+      const m = state.budgetMeta;
+      const cacheCls = m.cache === 'HIT' ? 'hit' : m.cache === 'MISS' ? 'miss' : '';
+      const badges = `
+        <div class="sys-section">
+          <div class="sys-head">
+            <span class="sys-title">Кэш и балансировка</span>
+            <button class="text-btn" type="button" data-action="ping-budget">Запросить</button>
+          </div>
+          <div class="badges">
+            <span class="badge ${cacheCls}">X-Cache: ${escapeHtml(m.cache)}</span>
+            <span class="badge">X-Instance-Id: ${escapeHtml(m.instance)}</span>
+            <span class="badge">${m.ms == null ? '-' : m.ms + ' мс'}</span>
+          </div>
+        </div>`;
 
-    return badges + analytics + encoding;
+      const partText = state.fromDate || state.toDate
+        ? `Диапазон: ${escapeHtml(state.fromDate || '...')} — ${escapeHtml(state.toDate || '...')} (Partition Pruning)`
+        : state.selectedMonth
+          ? `Партиция: expenses_${escapeHtml(state.selectedMonth.replace('-', '_'))}`
+          : 'Все партиции';
+      const sqlInfo = `
+        <div class="sys-section">
+          <div class="sys-head"><span class="sys-title">Партиционирование и SQL</span></div>
+          <div class="sys-note" style="margin:0">${partText}</div>
+          <div class="sys-note">SQL: SUM() OVER (ORDER BY day)</div>
+        </div>`;
+
+      const e = state.encoding;
+      let encodingBody = '<div class="sys-note">Сериализует траты пользователя в JSON и Protobuf и сравнивает размер и время.</div>';
+      if (state.encodingLoading) {
+        encodingBody = '<div class="sys-note">Считаю...</div>';
+      } else if (e) {
+        encodingBody = `
+          <table class="sys-table">
+            <tr><th></th><th>JSON</th><th>Protobuf</th></tr>
+            <tr><td>Размер, байты</td><td>${Number(e.jsonBytes).toLocaleString('ru-RU')}</td><td>${Number(e.protobufBytes).toLocaleString('ru-RU')}</td></tr>
+            <tr><td>Сериализация, мс</td><td>${Number(e.jsonSerializeMs).toFixed(2)}</td><td>${Number(e.protobufSerializeMs).toFixed(2)}</td></tr>
+          </table>
+          <div class="sys-note">${e.recordCount} записей · Protobuf компактнее на ${Number(e.compressionRatioPercent).toFixed(1)}%</div>`;
+      }
+      const encoding = `
+        <div class="sys-section">
+          <div class="sys-head">
+            <span class="sys-title">Кодирование (JSON / Protobuf)</span>
+            <button class="text-btn" type="button" data-action="run-encoding" ${state.encodingLoading ? 'disabled' : ''}>Сравнить JSON и Protobuf</button>
+          </div>
+          ${encodingBody}
+        </div>`;
+
+      devPanel = `<div class="dev-panel">${badges}${sqlInfo}${encoding}</div>`;
+    }
+
+    const devToggle = `
+      <button class="dev-toggle" type="button" data-action="toggle-dev">
+        <span>Для разработчиков</span>
+        <span>${state.showDevPanel ? '▴' : '▾'}</span>
+      </button>`;
+
+    return analytics + devToggle + devPanel;
   }
 
   function renderEvents() {
@@ -1008,6 +1144,10 @@
     const val = document.getElementById('userIdInput').value.trim();
     if (!val) return;
     state.userId = val;
+    state.selectedMonth = '';
+    state.fromDate = '';
+    state.toDate = '';
+    state.encoding = null;
     state.openEditors.clear();
     syncUserPill();
     document.getElementById('userDrawer').classList.remove('open');
@@ -1143,6 +1283,43 @@
         state.openEditors.delete(key);
         showToast('Дата списания обновлена');
         refreshAll();
+      } else if (action === 'select-month') {
+        state.fromDate = '';
+        state.toDate = '';
+        state.selectedMonth = btn.dataset.month || '';
+        state.analytics = await fetchAnalytics(encodeURIComponent(state.userId), state.selectedMonth).catch(() => state.analytics);
+        renderPanel();
+      } else if (action === 'apply-range') {
+        const fromInput = document.getElementById('analyticsFrom');
+        const toInput = document.getElementById('analyticsTo');
+        const from = fromInput ? fromInput.value : '';
+        const to = toInput ? toInput.value : '';
+        if (!from && !to) {
+          state.fromDate = '';
+          state.toDate = '';
+          state.selectedMonth = '';
+          state.analytics = await fetchAnalytics(encodeURIComponent(state.userId)).catch(() => state.analytics);
+          renderPanel();
+          return;
+        }
+        if (from && to && from > to) {
+          showToast('Дата «от» больше даты «до»', true);
+          return;
+        }
+        state.fromDate = from;
+        state.toDate = to;
+        state.selectedMonth = '';
+        state.analytics = await fetchAnalytics(encodeURIComponent(state.userId), '', from, to).catch(() => state.analytics);
+        renderPanel();
+      } else if (action === 'clear-range') {
+        state.fromDate = '';
+        state.toDate = '';
+        state.selectedMonth = '';
+        state.analytics = await fetchAnalytics(encodeURIComponent(state.userId)).catch(() => state.analytics);
+        renderPanel();
+      } else if (action === 'toggle-dev') {
+        state.showDevPanel = !state.showDevPanel;
+        renderPanel();
       } else if (action === 'ping-budget') {
         state.stats = await fetchBudgetStats(encodeURIComponent(state.userId)).catch(() => state.stats);
         renderPanel();

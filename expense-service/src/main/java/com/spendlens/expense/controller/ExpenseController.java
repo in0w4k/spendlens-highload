@@ -72,8 +72,13 @@ public class ExpenseController {
     }
 
     @GetMapping("/{userId}/analytics")
-    public ExpenseAnalyticsResponse getAnalytics(@PathVariable String userId) {
-        return analyticsService.getAnalytics(userId);
+    public ExpenseAnalyticsResponse getAnalytics(
+            @PathVariable String userId,
+            @RequestParam(value = "month", required = false) String month,
+            @RequestParam(value = "from", required = false) String from,
+            @RequestParam(value = "to", required = false) String to
+    ) {
+        return analyticsService.getAnalytics(userId, month, from, to);
     }
 
     @GetMapping("/{userId}/protobuf")

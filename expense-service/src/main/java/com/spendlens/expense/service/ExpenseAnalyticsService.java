@@ -8,11 +8,19 @@ import com.spendlens.expense.dto.ExpenseAnalyticsResponse;
 import com.spendlens.expense.dto.ExpenseResponse;
 import com.spendlens.expense.entity.Expense;
 import com.spendlens.expense.repository.ExpenseRepository;
+import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.time.YearMonth;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
@@ -34,6 +42,60 @@ public class ExpenseAnalyticsService {
     }
 
     public ExpenseAnalyticsResponse getAnalytics(String userId) {
+        return getAnalytics(userId, null, null, null);
+    }
+
+    public ExpenseAnalyticsResponse getAnalytics(String userId, String month) {
+        return getAnalytics(userId, month, null, null);
+    }
+
+    public ExpenseAnalyticsResponse getAnalytics(String userId, String month, String fromDate, String toDate) {
+        LocalDate from = parseDate(fromDate);
+        LocalDate to = parseDate(toDate);
+        if (from != null && to != null && from.isAfter(to)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "from date must not be after to date");
+        }
+
+        OffsetDateTime start = null;
+        OffsetDateTime endExclusive = null;
+        String normalizedMonth = null;
+
+        if (from != null || to != null) {
+            start = from != null ? from.atStartOfDay().atOffset(ZoneOffset.UTC) : null;
+            endExclusive = to != null ? to.plusDays(1).atStartOfDay().atOffset(ZoneOffset.UTC) : null;
+        } else {
+            YearMonth ym = parseMonth(month);
+            if (ym != null) {
+                normalizedMonth = ym.toString();
+                start = ym.atDay(1).atStartOfDay().atOffset(ZoneOffset.UTC);
+                endExclusive = ym.plusMonths(1).atDay(1).atStartOfDay().atOffset(ZoneOffset.UTC);
+            }
+        }
+
+        List<String> availableMonths = jdbcTemplate.queryForList(
+                """
+                SELECT DISTINCT TO_CHAR(DATE_TRUNC('month', created_at AT TIME ZONE 'UTC'), 'YYYY-MM') AS month_key
+                FROM expenses
+                WHERE user_id = ?
+                ORDER BY month_key DESC
+                """,
+                String.class,
+                userId
+        );
+
+        StringBuilder datePredicate = new StringBuilder();
+        List<Object> params = new ArrayList<>();
+        params.add(userId);
+        if (start != null) {
+            datePredicate.append(" AND created_at >= ?");
+            params.add(start);
+        }
+        if (endExclusive != null) {
+            datePredicate.append(" AND created_at < ?");
+            params.add(endExclusive);
+        }
+        Object[] queryArgs = params.toArray();
+
         String categorySql = """
                 SELECT category,
                        COUNT(*) AS tx_count,
@@ -48,7 +110,8 @@ public class ExpenseAnalyticsService {
                            )
                        END AS share_percent
                 FROM expenses
-                WHERE user_id = ?
+                WHERE user_id = ?""" + datePredicate + """
+
                 GROUP BY category
                 ORDER BY total_spent DESC
                 """;
@@ -62,9 +125,10 @@ public class ExpenseAnalyticsService {
                         rs.getBigDecimal("avg_spent"),
                         rs.getBigDecimal("share_percent")
                 ),
-                userId
+                queryArgs
         );
 
+        int trendLimit = (start != null || endExclusive != null) ? 90 : 31;
         String trendSql = """
                 SELECT day, tx_count, daily_spent, cumulative_spent
                 FROM (
@@ -79,12 +143,12 @@ public class ExpenseAnalyticsService {
                                0
                            ) AS cumulative_spent
                     FROM expenses
-                    WHERE user_id = ?
+                    WHERE user_id = ?""" + datePredicate + """
+
                     GROUP BY DATE_TRUNC('day', created_at AT TIME ZONE 'UTC')
                 ) t
                 ORDER BY day DESC
-                LIMIT 30
-                """;
+                LIMIT\s""" + trendLimit;
 
         List<ExpenseAnalyticsResponse.DailyTrend> dailyTrend = jdbcTemplate.query(
                 trendSql,
@@ -94,7 +158,7 @@ public class ExpenseAnalyticsService {
                         rs.getBigDecimal("daily_spent"),
                         rs.getBigDecimal("cumulative_spent")
                 ),
-                userId
+                queryArgs
         );
 
         long totalTransactions = byCategory.stream()
@@ -105,7 +169,39 @@ public class ExpenseAnalyticsService {
                 .reduce(BigDecimal.ZERO, BigDecimal::add)
                 .setScale(2, RoundingMode.HALF_UP);
 
-        return new ExpenseAnalyticsResponse(userId, totalTransactions, totalPersonalSpent, byCategory, dailyTrend);
+        return new ExpenseAnalyticsResponse(
+                userId,
+                normalizedMonth,
+                from != null ? from.toString() : null,
+                to != null ? to.toString() : null,
+                availableMonths,
+                totalTransactions,
+                totalPersonalSpent,
+                byCategory,
+                dailyTrend
+        );
+    }
+
+    private YearMonth parseMonth(String month) {
+        if (month == null || month.isBlank()) {
+            return null;
+        }
+        try {
+            return YearMonth.parse(month.trim());
+        } catch (DateTimeParseException ex) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid month format, expected YYYY-MM");
+        }
+    }
+
+    private LocalDate parseDate(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        try {
+            return LocalDate.parse(value.trim());
+        } catch (DateTimeParseException ex) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid date format, expected YYYY-MM-DD");
+        }
     }
 
     public byte[] exportProtobuf(String userId) {

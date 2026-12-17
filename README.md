@@ -118,7 +118,7 @@ If you ran an older version that created tables with `ddl-auto: update`, reset t
 
 ## Endpoints
 
-- Web UI and API gateway: http://localhost:3000 (the **Analytics & System** tab shows category analytics, the running total, `X-Cache` / `X-Instance-Id` of the last budget response and a JSON vs Protobuf comparison)
+- Web UI and API gateway: http://localhost:3000 (the **Аналитика** tab shows category analytics by month or custom date range and the daily running total, plus a collapsible developer panel for `X-Cache`, `X-Instance-Id`, active partition and JSON vs Protobuf comparison)
 - Kafka UI: http://localhost:8090
 - Health: `GET http://localhost:808{1..5}/actuator/health`
 - Swagger UI: `http://localhost:<service-port>/swagger-ui.html`
@@ -126,7 +126,7 @@ If you ran an older version that created tables with `ddl-auto: update`, reset t
 | Method | Path | Notes |
 |---|---|---|
 | `POST` | `/api/v1/expenses` | `Idempotency-Key: <uuid>` header; a repeat returns `200 OK` with `X-Idempotency-Replayed: true` |
-| `GET` | `/api/v1/expenses/{userId}/analytics` | spending by category and running total by day |
+| `GET` | `/api/v1/expenses/{userId}/analytics` | spending by category and running total by day (optional `?month=YYYY-MM` or `?from=YYYY-MM-DD&to=YYYY-MM-DD`) |
 | `GET` | `/api/v1/expenses/{userId}/protobuf` | `application/x-protobuf` |
 | `GET` | `/api/v1/expenses/{userId}/encoding-benchmark` | JSON vs Protobuf bytes and serialization time |
 | `GET` | `/api/v1/budgets/{userId}/stats` | `X-Cache: HIT \| MISS`, `X-Instance-Id: budget-1 \| budget-2` |

@@ -5,6 +5,10 @@ import java.util.List;
 
 public record ExpenseAnalyticsResponse(
         String userId,
+        String month,
+        String fromDate,
+        String toDate,
+        List<String> availableMonths,
         long totalTransactions,
         BigDecimal totalPersonalSpent,
         List<CategorySummary> byCategory,
