@@ -5,7 +5,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.spendlens.debt.dto.CreateDebtRequest;
 import com.spendlens.debt.dto.CreateRepaymentRequest;
 import com.spendlens.debt.dto.UpdateDebtRequest;
-import com.spendlens.debt.entity.ProcessedEvent;
 import com.spendlens.debt.entity.Repayment;
 import com.spendlens.debt.entity.SharedDebt;
 import com.spendlens.debt.repository.ProcessedEventRepository;
@@ -58,38 +57,23 @@ public class DebtAppService {
     @KafkaListener(topics = KafkaTopics.EXPENSES, groupId = "debt-group")
     @Transactional
     public void onExpenseRecorded(String payload) {
-        JsonNode root;
-        try {
-            root = objectMapper.readTree(payload);
-        } catch (Exception ex) {
-            log.error("Failed to parse expense event payload: {}", ex.getMessage());
-            return;
-        }
+        JsonNode root = readPayload(payload);
 
         String eventType = root.path("eventType").asText("ExpenseRecorded");
         if ("ExpenseDeleted".equals(eventType)) {
-            try {
-                ExpenseDeletedEvent deleted = objectMapper.treeToValue(root, ExpenseDeletedEvent.class);
-                handleExpenseDeleted(deleted);
-            } catch (Exception ex) {
-                log.error("Failed to deserialize ExpenseDeletedEvent: {}", ex.getMessage());
-            }
+            handleExpenseDeleted(convert(root, ExpenseDeletedEvent.class));
             return;
         }
 
-        ExpenseRecordedEvent event;
-        try {
-            event = objectMapper.treeToValue(root, ExpenseRecordedEvent.class);
-        } catch (Exception ex) {
-            log.error("Failed to deserialize ExpenseRecordedEvent: {}", ex.getMessage());
-            return;
+        ExpenseRecordedEvent event = convert(root, ExpenseRecordedEvent.class);
+        if (event.eventId() == null || event.eventId().isBlank() || event.userId() == null || event.amount() == null) {
+            throw new IllegalArgumentException("ExpenseRecorded event is missing eventId, userId or amount");
         }
 
-        if (processedEventRepository.existsById(event.eventId())) {
+        if (processedEventRepository.insertIfAbsent(event.eventId(), Instant.now()) == 0) {
             log.debug("Skipping duplicate eventId={}", event.eventId());
             return;
         }
-        processedEventRepository.save(new ProcessedEvent(event.eventId(), Instant.now()));
 
         Map<String, BigDecimal> sharesToApply = new java.util.LinkedHashMap<>();
         if (event.debtorShares() != null && !event.debtorShares().isEmpty()) {
@@ -116,7 +100,7 @@ public class DebtAppService {
         for (Map.Entry<String, BigDecimal> entry : sharesToApply.entrySet()) {
             String friendName = entry.getKey();
             BigDecimal friendShare = entry.getValue();
-            SharedDebt debt = debtRepository.findByUserIdAndFriendNameIgnoreCase(event.userId(), friendName)
+            SharedDebt debt = debtRepository.findForUpdate(event.userId(), friendName)
                     .orElseGet(() -> createNewDebt(event.userId(), friendName, event.currency()));
 
             debt.setTotalOwed(debt.getTotalOwed().add(friendShare));
@@ -146,11 +130,13 @@ public class DebtAppService {
     }
 
     private void handleExpenseDeleted(ExpenseDeletedEvent event) {
-        if (processedEventRepository.existsById(event.eventId())) {
+        if (event.eventId() == null || event.eventId().isBlank()) {
+            throw new IllegalArgumentException("ExpenseDeleted event is missing eventId");
+        }
+        if (processedEventRepository.insertIfAbsent(event.eventId(), Instant.now()) == 0) {
             log.debug("Skipping duplicate deleted eventId={}", event.eventId());
             return;
         }
-        processedEventRepository.save(new ProcessedEvent(event.eventId(), Instant.now()));
 
         if (event.debtorShares() == null || event.debtorShares().isEmpty()) {
             return;
@@ -162,7 +148,7 @@ public class DebtAppService {
             if (friendName == null || friendName.isBlank() || share == null || share.compareTo(BigDecimal.ZERO) <= 0) {
                 continue;
             }
-            debtRepository.findByUserIdAndFriendNameIgnoreCase(event.userId(), friendName.trim())
+            debtRepository.findForUpdate(event.userId(), friendName.trim())
                     .ifPresent(debt -> {
                         BigDecimal newTotalOwed = debt.getTotalOwed().subtract(share).max(BigDecimal.ZERO);
                         BigDecimal newRemaining = debt.getRemainingBalance().subtract(share).max(BigDecimal.ZERO);
@@ -200,7 +186,7 @@ public class DebtAppService {
 
         String friendName = request.friendName().trim();
         BigDecimal amount = request.amount().setScale(2, RoundingMode.HALF_UP);
-        SharedDebt debt = debtRepository.findByUserIdAndFriendNameIgnoreCase(userId, friendName)
+        SharedDebt debt = debtRepository.findForUpdate(userId, friendName)
                 .orElseGet(() -> createNewDebt(userId, friendName, request.currency()));
 
         debt.setTotalOwed(debt.getTotalOwed().add(amount));
@@ -293,7 +279,7 @@ public class DebtAppService {
 
     @Transactional
     public SharedDebt updateDebt(Long id, UpdateDebtRequest request) {
-        SharedDebt debt = debtRepository.findById(id)
+        SharedDebt debt = debtRepository.findByIdForUpdate(id)
                 .orElseThrow(() -> new IllegalArgumentException("Debt not found: " + id));
 
         if (request.friendName() != null && !request.friendName().isBlank()) {
@@ -358,19 +344,41 @@ public class DebtAppService {
     }
 
     private SharedDebt findMatchingDebt(String userId, String friendName) {
-        return debtRepository.findByUserIdAndFriendNameIgnoreCase(userId, friendName)
+        return debtRepository.findForUpdate(userId, friendName)
                 .orElseGet(() -> {
                     String query = friendName.toLowerCase(Locale.ROOT);
                     List<SharedDebt> userDebts = debtRepository.findByUserId(userId);
-                    return userDebts.stream()
+                    Long matchedId = userDebts.stream()
                             .filter(d -> d.getRemainingBalance().compareTo(BigDecimal.ZERO) > 0)
                             .filter(d -> matchesName(d.getFriendName(), query))
                             .findFirst()
                             .or(() -> userDebts.stream()
                                     .filter(d -> matchesName(d.getFriendName(), query))
                                     .findFirst())
+                            .map(SharedDebt::getId)
+                            .orElseThrow(() -> new IllegalArgumentException("No debt found for friend: " + friendName));
+                    return debtRepository.findByIdForUpdate(matchedId)
                             .orElseThrow(() -> new IllegalArgumentException("No debt found for friend: " + friendName));
                 });
+    }
+
+    private JsonNode readPayload(String payload) {
+        if (payload == null || payload.isBlank()) {
+            throw new IllegalArgumentException("Empty expense event payload");
+        }
+        try {
+            return objectMapper.readTree(payload);
+        } catch (Exception ex) {
+            throw new IllegalArgumentException("Invalid expense event JSON: " + ex.getMessage(), ex);
+        }
+    }
+
+    private <T> T convert(JsonNode root, Class<T> type) {
+        try {
+            return objectMapper.treeToValue(root, type);
+        } catch (Exception ex) {
+            throw new IllegalStateException("Cannot deserialize " + type.getSimpleName() + ": " + ex.getMessage(), ex);
+        }
     }
 
     private boolean matchesName(String storedName, String queryLower) {

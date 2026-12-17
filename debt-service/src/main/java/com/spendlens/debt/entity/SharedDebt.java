@@ -38,6 +38,10 @@ public class SharedDebt {
     @Column(nullable = false)
     private Instant updatedAt;
 
+    @Version
+    @Column(nullable = false)
+    private Long version = 0L;
+
     public Long getId() {
         return id;
     }
@@ -108,5 +112,13 @@ public class SharedDebt {
 
     public void setUpdatedAt(Instant updatedAt) {
         this.updatedAt = updatedAt;
+    }
+
+    public Long getVersion() {
+        return version;
+    }
+
+    public void setVersion(Long version) {
+        this.version = version;
     }
 }
