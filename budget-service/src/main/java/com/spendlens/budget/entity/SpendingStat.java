@@ -41,6 +41,10 @@ public class SpendingStat {
     @Column(nullable = false)
     private Instant updatedAt;
 
+    @Version
+    @Column(nullable = false)
+    private Long version = 0L;
+
     public Long getId() {
         return id;
     }
@@ -119,5 +123,13 @@ public class SpendingStat {
 
     public void setUpdatedAt(Instant updatedAt) {
         this.updatedAt = updatedAt;
+    }
+
+    public Long getVersion() {
+        return version;
+    }
+
+    public void setVersion(Long version) {
+        this.version = version;
     }
 }
