@@ -227,7 +227,7 @@
     .tabs::-webkit-scrollbar { display: none; }
 
     .tab-btn {
-      flex: 1;
+      flex: 1 0 auto;
       min-width: 0;
       border: none;
       background: transparent;
@@ -432,6 +432,80 @@
     }
 
     .toast.error { background: var(--red); }
+
+    .sys-section {
+      padding: 13px 16px;
+      border-bottom: 1px solid var(--sep);
+    }
+
+    .sys-section:last-child { border-bottom: none; }
+
+    .sys-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+
+    .sys-title {
+      font-size: 13px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.3px;
+      color: var(--muted);
+    }
+
+    .badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .badge {
+      font-size: 12px;
+      font-weight: 600;
+      padding: 4px 9px;
+      border-radius: 999px;
+      background: var(--soft);
+      color: var(--text);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .badge.hit { background: rgba(22, 163, 74, 0.12); color: var(--green); }
+    .badge.miss { background: rgba(217, 119, 6, 0.14); color: var(--amber); }
+
+    .sys-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sys-table th,
+    .sys-table td {
+      padding: 6px 4px;
+      text-align: right;
+      border-bottom: 1px solid var(--sep);
+      white-space: nowrap;
+    }
+
+    .sys-table th:first-child,
+    .sys-table td:first-child { text-align: left; }
+
+    .sys-table th {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--muted);
+    }
+
+    .sys-table tr:last-child td { border-bottom: none; }
+
+    .sys-note {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 6px;
+    }
   </style>
 </head>
 <body>
@@ -469,6 +543,7 @@
     <button class="tab-btn" data-tab="budgets" type="button">Бюджет</button>
     <button class="tab-btn" data-tab="debts" type="button">Долги</button>
     <button class="tab-btn" data-tab="subs" type="button">Подписки</button>
+    <button class="tab-btn" data-tab="system" type="button">Analytics &amp; System</button>
   </nav>
 
   <main id="panel" class="card">
@@ -499,6 +574,10 @@
     debts: [],
     expenses: [],
     notifs: [],
+    analytics: null,
+    budgetMeta: { cache: '-', instance: '-', ms: null },
+    encoding: null,
+    encodingLoading: false,
     openEditors: new Set()
   };
 
@@ -577,16 +656,31 @@
     return res.json();
   }
 
+  async function fetchBudgetStats(u) {
+    const started = performance.now();
+    const res = await fetch(`/api/v1/budgets/${u}/stats`);
+    state.budgetMeta = {
+      cache: res.headers.get('X-Cache') || '-',
+      instance: res.headers.get('X-Instance-Id') || '-',
+      ms: Math.round(performance.now() - started)
+    };
+    if (!res.ok) return [];
+    return res.json();
+  }
+
   async function refreshAll() {
     const u = encodeURIComponent(state.userId);
-    const [stats, budgets, subs, debts, expenses, notifs] = await Promise.all([
-      api(`/api/v1/budgets/${u}/stats`).catch(() => []),
+    const [stats, budgets, subs, debts, expenses, notifs, analytics] = await Promise.all([
+      fetchBudgetStats(u).catch(() => []),
       api(`/api/v1/budgets/${u}`).catch(() => []),
       api(`/api/v1/subscriptions/${u}`).catch(() => []),
       api(`/api/v1/debts/${u}`).catch(() => []),
       api(`/api/v1/expenses/${u}`).catch(() => []),
-      api(`/api/v1/notifications/${u}`).catch(() => [])
+      api(`/api/v1/notifications/${u}`).catch(() => []),
+      api(`/api/v1/expenses/${u}/analytics`).catch(() => null)
     ]);
+
+    state.analytics = analytics && typeof analytics === 'object' ? analytics : null;
 
     state.stats = Array.isArray(stats) ? stats : [];
     state.budgets = Array.isArray(budgets) ? budgets : [];
@@ -640,6 +734,9 @@
         break;
       case 'subs':
         panel.innerHTML = renderSubs();
+        break;
+      case 'system':
+        panel.innerHTML = renderSystem();
         break;
     }
   }
@@ -776,6 +873,89 @@
           </div>
         </div>`;
     }).join('');
+  }
+
+  function renderSystem() {
+    const m = state.budgetMeta;
+    const cacheCls = m.cache === 'HIT' ? 'hit' : m.cache === 'MISS' ? 'miss' : '';
+    const badges = `
+      <div class="sys-section">
+        <div class="sys-head">
+          <span class="sys-title">Budget API · последний ответ</span>
+          <button class="text-btn" type="button" data-action="ping-budget">Запросить</button>
+        </div>
+        <div class="badges">
+          <span class="badge ${cacheCls}">X-Cache: ${escapeHtml(m.cache)}</span>
+          <span class="badge">X-Instance-Id: ${escapeHtml(m.instance)}</span>
+          <span class="badge">${m.ms == null ? '-' : m.ms + ' ms'}</span>
+        </div>
+      </div>`;
+
+    const a = state.analytics;
+    let categories = '<div class="sys-note">Нет данных аналитики.</div>';
+    let trend = '';
+    if (a && Array.isArray(a.byCategory) && a.byCategory.length) {
+      categories = `
+        <div class="sys-note" style="margin:0 0 6px">${a.totalTransactions} операций · ${formatMoney(a.totalPersonalSpent)}</div>
+        <table class="sys-table">
+          <tr><th>Категория</th><th>Опер.</th><th>Сумма</th><th>Средн.</th><th>Доля</th></tr>
+          ${a.byCategory.map(c => `
+            <tr>
+              <td>${escapeHtml(CATEGORY_LABELS[c.category] || c.category)}</td>
+              <td>${c.txCount}</td>
+              <td>${formatMoney(c.totalSpent)}</td>
+              <td>${formatMoney(c.avgSpent)}</td>
+              <td>${Number(c.sharePercent || 0).toFixed(1)}%</td>
+            </tr>`).join('')}
+        </table>`;
+      const days = (a.dailyTrend || []).slice(-10);
+      if (days.length) {
+        trend = `
+          <div class="sys-section">
+            <div class="sys-head"><span class="sys-title">Накопительный итог по дням</span></div>
+            <table class="sys-table">
+              <tr><th>День</th><th>Опер.</th><th>За день</th><th>Итого</th></tr>
+              ${days.map(d => `
+                <tr>
+                  <td>${escapeHtml(d.day)}</td>
+                  <td>${d.txCount}</td>
+                  <td>${formatMoney(d.dailySpent)}</td>
+                  <td>${formatMoney(d.cumulativeSpent)}</td>
+                </tr>`).join('')}
+            </table>
+            <div class="sys-note">SUM() OVER (ORDER BY day) · последние ${days.length} дн.</div>
+          </div>`;
+      }
+    }
+    const analytics = `
+      <div class="sys-section">
+        <div class="sys-head"><span class="sys-title">Траты по категориям</span></div>
+        ${categories}
+      </div>${trend}`;
+
+    const e = state.encoding;
+    let encodingBody = '<div class="sys-note">Сериализует траты пользователя в JSON и Protobuf и сравнивает размер и время.</div>';
+    if (state.encodingLoading) {
+      encodingBody = '<div class="sys-note">Считаю...</div>';
+    } else if (e) {
+      encodingBody = `
+        <table class="sys-table">
+          <tr><th></th><th>JSON</th><th>Protobuf</th></tr>
+          <tr><td>Байты</td><td>${Number(e.jsonBytes).toLocaleString('ru-RU')}</td><td>${Number(e.protobufBytes).toLocaleString('ru-RU')}</td></tr>
+          <tr><td>Сериализация, ms</td><td>${Number(e.jsonSerializeMs).toFixed(2)}</td><td>${Number(e.protobufSerializeMs).toFixed(2)}</td></tr>
+        </table>
+        <div class="sys-note">${e.recordCount} записей · Protobuf меньше на ${Number(e.compressionRatioPercent).toFixed(1)}%</div>`;
+    }
+    const encoding = `
+      <div class="sys-section">
+        <div class="sys-head">
+          <span class="sys-title">Кодирование</span>
+          <button class="text-btn" type="button" data-action="run-encoding" ${state.encodingLoading ? 'disabled' : ''}>JSON vs Protobuf Benchmark</button>
+        </div>
+        ${encodingBody}
+      </div>`;
+
+    return badges + analytics + encoding;
   }
 
   function renderEvents() {
@@ -963,6 +1143,18 @@
         state.openEditors.delete(key);
         showToast('Дата списания обновлена');
         refreshAll();
+      } else if (action === 'ping-budget') {
+        state.stats = await fetchBudgetStats(encodeURIComponent(state.userId)).catch(() => state.stats);
+        renderPanel();
+      } else if (action === 'run-encoding') {
+        state.encodingLoading = true;
+        renderPanel();
+        try {
+          state.encoding = await api(`/api/v1/expenses/${encodeURIComponent(state.userId)}/encoding-benchmark`);
+        } finally {
+          state.encodingLoading = false;
+          renderPanel();
+        }
       } else if (action === 'delete-sub') {
         await api('/api/v1/subscriptions/' + btn.dataset.id, { method: 'DELETE' });
         showToast('Подписка удалена');
